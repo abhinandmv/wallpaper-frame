@@ -1,0 +1,48 @@
+# wallpaper frame roadmap
+
+Goal: a complete, lightweight wallpaper engine for Windows, written from scratch.
+
+Status: [x] done · [~] in progress · [ ] not started
+
+## Milestone 1 — core engine (this round)
+- [x] Video wallpaper behind icons, hardware decode, cover fit, loop, mute (app)
+- [x] Pause while a fullscreen app is in front, tray menu, reattach after Explorer restart (app)
+- [x] Settings file: atomic save, clamping invalid values, playlists, per-app rules, per-monitor choices, per-wallpaper audio overrides (`wf-settings`)
+- [x] Fit modes (cover, contain, stretch, center, ultrawide) and layouts (per-monitor, clone, span) (`wf-fit`)
+- [x] Image wallpapers: PNG, JPG, BMP, WebP, TIFF, animated GIF (`wf-images`)
+- [x] Start with Windows, global hotkeys (Ctrl+Alt+P pause, M mute, N next), single instance that wakes the first copy (`wf-system`)
+- [x] Pause rules: per-monitor fullscreen, battery and battery saver, per-app Pause/KeepRunning/Mute (`wf-pause`)
+- [x] Wallpaper library: project.json, JSON with comments, type inference, path-traversal blocking, library scan, Steam libraryfolders.vdf (`wf-library`)
+- [x] Wire all of the above into the app: playback speed 0.25–2.0x, sound/volume, playlists with Next, image rendering, Library menu, lock/display-off pause, memory trimming
+
+## Milestone 2 — web and app wallpapers
+- [ ] Web (HTML/JS) wallpapers in WebView2, sandboxed local protocol, FPS cap, WE web API properties/audio/media shim
+- [ ] Application (.exe) wallpapers kept in a job object
+- [ ] Media byte-range streaming for web video
+
+## Milestone 3 — audio and media awareness
+- [ ] System audio capture (WASAPI loopback), spectrum/FFT with auto gain
+- [ ] Windows media info (now playing, timeline)
+- [ ] Wallpaper sound playback with volume/pause
+
+## Milestone 4 — manager window
+- [ ] Manager UI: library grid, previews, settings, per-monitor pickers, playlists, accent colours
+- [ ] Import .zip/.7z wallpapers safely (zip-slip blocking)
+- [ ] Free online sources (Wallhaven, NASA, Wikimedia) with host allow-list
+- [ ] Steam Workshop browsing and subscription watcher
+- [ ] Background worker process supervised in a job object
+- [ ] Updates from GitHub Releases with trusted-host check and signature check
+
+## Milestone 5 — Wallpaper Engine scenes
+- [ ] .pkg archives, .tex textures (DXT1/3/5, LZ4, R8/RG88, embedded PNG/MP4)
+- [ ] scene.json, materials, effects, particles, user properties
+- [ ] GPU renderer: layers, multi-pass effects, particles, sprites, text, 3D models, puppets, lighting
+- [ ] Shader translation to HLSL
+- [ ] SceneScript (JavaScript) runtime with timeouts and audio/media APIs
+
+## Milestone 6 — Live2D
+- [ ] Cubism 3/4/5 models: masks, physics, blink, breathing, idle motions, cursor tracking, hit areas
+
+## Milestone 7 — CLI and quality
+- [ ] Command line (run, list, inspect, render-to-PNG, compare images)
+- [ ] Quality presets, iGPU preference, memory trimming

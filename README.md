@@ -1,0 +1,51 @@
+# wallpaper frame
+
+A lightweight wallpaper engine for Windows 10/11, written in Rust.
+
+- Shows **videos** (MP4/H.264/HEVC and anything Media Foundation plays), **still images**
+  (PNG, JPG, BMP, TIFF, WebP) and **animated GIFs** behind the desktop icons.
+- Uses only what ships with Windows: Media Foundation for hardware video decoding,
+  Windows Imaging Component for images, Direct2D + DirectComposition for drawing. No extra DLLs.
+- Fit modes: Fill (crop), Fit (black bars), Stretch, Center. Layouts: a different wallpaper per
+  monitor, the same on every monitor, or one wallpaper spanned across all of them.
+  Monitors showing the same wallpaper share one decoder.
+- Pauses on its own while an app is fullscreen (only on that monitor, or everywhere), on battery
+  or battery saver, while the PC is locked or the display is off, and per app
+  (`app_rules`: pause / keep running / mute). Still images use no CPU or GPU after the first draw.
+- Sound is muted on first run; volume, mute and per-wallpaper overrides come from settings.
+- Playlists per monitor with an interval and optional shuffle (every item once before repeating).
+- Tray menu (right-click the icon): **Choose file…**, **Library ▸** (videos and pictures from your
+  Videos and Pictures folders and installed Wallpaper Engine workshop items), **Next**,
+  **Pause/Resume**, **Mute**, **Fit ▸**, **Layout ▸**, **Speed ▸** (0.25x–2x),
+  **Pause when an app is fullscreen**, **Start with Windows**, **Exit**.
+  Double-click the icon to pick a file. In the per-monitor layout a picked wallpaper goes to the
+  monitor under the mouse.
+- Hotkeys: **Ctrl+Alt+P** pause, **Ctrl+Alt+M** mute, **Ctrl+Alt+N** next (playlist, or next Library item).
+- One copy at a time: starting it again shows a balloon from the running copy's tray icon.
+- Runs at below-normal priority and trims its memory after loading and while paused.
+
+## Build and run
+
+```powershell
+cargo build --release -p wallpaper-frame
+.\target\release\wallpaper-frame.exe "C:\path\to\video.mp4"   # or an image / GIF
+.\target\release\wallpaper-frame.exe --tray                     # start quietly in the tray
+```
+
+Run it without a path to reuse the last wallpaper, or to pick one.
+
+## Settings
+
+`%APPDATA%\wallpaper-frame\settings.json` (written by the tray menu; safe to edit while the app is
+closed). Besides what the menu sets it holds per-monitor choices (`screens`, keyed by
+`\\.\DISPLAY1`… or `*` for all monitors), `playlists`, `app_rules` and per-wallpaper
+`sound_tweaks`. Unknown or out-of-range values fall back to defaults.
+
+## Code layout
+
+- `crates/app` – the program: `main.rs` (startup and loop), `app.rs` (state and commands),
+  `plan.rs` (which monitor shows what, pure), `playlist.rs`, `source.rs` (video and image
+  sources), `gpu.rs` (Direct2D drawing into per-monitor swap chains), `desktop.rs` (embedding
+  behind the icons), `tray.rs`, `library.rs`, `system.rs`.
+- `crates/wf-*` – libraries: settings, fit geometry, image decoding, pause rules, Windows
+  integration, wallpaper library.
