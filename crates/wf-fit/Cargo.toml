@@ -1,0 +1,8 @@
+﻿[package]
+name = "wf-fit"
+description = "Pure geometry: how a picture or video fits each monitor, and multi-monitor layouts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
