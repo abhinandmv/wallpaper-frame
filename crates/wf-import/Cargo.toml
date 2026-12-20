@@ -1,0 +1,12 @@
+[package]
+name = "wf-import"
+description = "Importing dropped files and .zip/.7z archives into the wallpaper library safely"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+miniz_oxide = "0.8"
+sevenz-rust2 = { version = "0.29", default-features = false, features = ["compress", "bzip2", "ppmd"] }
+serde_json = { workspace = true }
+wf-library = { path = "../wf-library" }
