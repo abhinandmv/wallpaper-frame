@@ -1,0 +1,8 @@
+[package]
+name = "wf-pkg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Readers for Wallpaper Engine scene assets: .pkg archives, .tex textures, .mdl models"
+
+[dependencies]
