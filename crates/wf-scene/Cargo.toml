@@ -1,0 +1,11 @@
+[package]
+name = "wf-scene"
+description = "Typed model of Wallpaper Engine scene descriptions: scene.json, materials, effects, particles, dynamic values and timelines"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+wf-library = { path = "../wf-library" }
