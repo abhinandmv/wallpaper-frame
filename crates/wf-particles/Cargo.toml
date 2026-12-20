@@ -1,0 +1,13 @@
+﻿[package]
+name = "wf-particles"
+description = "CPU simulation of Wallpaper Engine particle systems"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wf-scene = { path = "../wf-scene" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+wf-pkg = { path = "../wf-pkg" }
