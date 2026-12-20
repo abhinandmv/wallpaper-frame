@@ -1,0 +1,155 @@
+//! wallpaper-frame: a lightweight wallpaper engine for Windows 10/11.
+//! Shows videos, still images, animated GIFs, web pages and programs behind the desktop icons, lives in the
+//! tray, and pauses while a fullscreen app or game is in front.
+#![windows_subsystem = "windows"]
+
+mod app;
+mod desktop;
+mod gpu;
+mod library;
+mod live;
+mod plan;
+mod playlist;
+mod source;
+mod system;
+mod tray;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
+    TranslateMessage, WM_QUIT,
+};
+use wf_settings::Settings;
+use wf_system::single_instance::{self, Instance};
+use wf_system::startup::TRAY_ARG;
+
+use app::App;
+
+fn main() {
+    // SAFETY: process-wide setup calls made once at startup on the UI thread.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let guard = match single_instance::acquire() {
+        Ok(Instance::Primary(guard)) => guard,
+        Ok(Instance::Secondary) => return, // the running copy shows a balloon
+        Err(e) => {
+            system::message(&format!("Couldn't start: {e}"), true);
+            return;
+        }
+    };
+    system::lower_priority();
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let tray_only = args.iter().any(|a| a == TRAY_ARG);
+    let file_arg = args.iter().find(|a| !a.starts_with("--")).cloned();
+
+    let settings_path = wf_settings::default_path();
+    let mut settings = load_settings(settings_path.as_deref());
+    if !has_wallpaper(&settings)
+        && file_arg.is_none()
+        && let Some(old) = legacy_wallpaper()
+    {
+        settings.screen_mut(plan::ALL_SCREENS).wallpaper = Some(old);
+    }
+    let first = match file_arg {
+        Some(p) => Some(live::resolve_pick(p)),
+        None if has_wallpaper(&settings) || tray_only => None,
+        None => match system::choose_file() {
+            Some(p) => Some(live::resolve_pick(p)),
+            None => return,
+        },
+    };
+
+    let gpu = match gpu::Gpu::new() {
+        Ok(g) => g,
+        Err(e) => {
+            system::message(&format!("Couldn't start the graphics device: {}", e.message()), true);
+            return;
+        }
+    };
+    let tray = match tray::create_window() {
+        Ok(h) => h,
+        Err(e) => {
+            system::message(&format!("Couldn't create the tray window: {}", e.message()), true);
+            return;
+        }
+    };
+    tray::add_icon(tray);
+
+    let mut app = App::new(gpu, tray, settings, settings_path);
+    app.reattach();
+    if let Some(p) = first {
+        app.set_wallpaper(p, plan::ALL_SCREENS);
+    }
+
+    let mut msg = MSG::default();
+    'run: loop {
+        // SAFETY: standard Win32 message pump on the thread that owns our windows.
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    break 'run;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        for cmd in tray::take_commands() {
+            if !app.handle(cmd) {
+                break 'run;
+            }
+        }
+        if guard.wait_for_activation(Duration::ZERO) {
+            tray::balloon(app.tray(), "wallpaper frame is already running", "Right-click this icon for options.");
+        }
+
+        let now = Instant::now();
+        app.tick(now);
+        app.render(now);
+
+        // SAFETY: waits for the next screen refresh while a video plays, otherwise sleeps until
+        // input, a second copy starting, or the next timer.
+        unsafe {
+            if app.video_live() && DwmFlush().is_ok() {
+                continue;
+            }
+            let wait = if app.video_live() { Duration::from_millis(8) } else { app.idle_wait(Instant::now()) };
+            let ms = wait.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+            MsgWaitForMultipleObjects(Some(&[guard.activation_event()]), false, ms, QS_ALLINPUT);
+        }
+    }
+    app.shut_down();
+}
+
+/// Settings from disk. A first run starts muted; a broken file is reported once.
+fn load_settings(path: Option<&Path>) -> Settings {
+    let Some(path) = path else { return Settings::default() };
+    if !path.exists() {
+        let mut s = Settings::default();
+        s.sound.muted = true;
+        return s;
+    }
+    let loaded = wf_settings::load(path);
+    if let Some(problem) = loaded.problem {
+        system::message(&format!("Your settings couldn't be read, so defaults are used.\n\n{problem}"), true);
+    }
+    loaded.settings
+}
+
+fn has_wallpaper(s: &Settings) -> bool {
+    s.screens.values().any(|sc| sc.wallpaper.is_some() || sc.playlist.is_some())
+}
+
+/// The video remembered by versions before settings.json existed.
+fn legacy_wallpaper() -> Option<String> {
+    let file = PathBuf::from(std::env::var_os("APPDATA")?).join("wallpaper-frame").join("wallpaper.txt");
+    let path = std::fs::read_to_string(file).ok()?.trim().to_string();
+    Path::new(&path).is_file().then_some(path)
+}

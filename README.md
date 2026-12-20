@@ -4,8 +4,19 @@ A lightweight wallpaper engine for Windows 10/11, written in Rust.
 
 - Shows **videos** (MP4/H.264/HEVC and anything Media Foundation plays), **still images**
   (PNG, JPG, BMP, TIFF, WebP) and **animated GIFs** behind the desktop icons.
+- **Web wallpapers** (an `.html` file, or a folder whose `project.json` says `"type": "web"`) run in
+  Microsoft Edge WebView2 from a private origin, one page per monitor. Pages get their
+  `project.json` user properties at start, a frame cap (tray **Web frame rate**: 15/30/60/uncapped),
+  the system audio spectrum about 30 times a second and now-playing info, through the usual
+  Wallpaper Engine web API (`wallpaperRegisterAudioListener`, `wallpaperPropertyListener`,
+  `wallpaperRegisterMedia*Listener`). Audio capture and now-playing run only while a page plays.
+- **Program wallpapers** (an `.exe`, or `"type": "application"`): the program runs inside a job
+  object (it is closed with us), its window is embedded behind the icons, and pausing suspends it.
+  The first time a program is used wallpaper frame asks before running it; approvals are kept in
+  `%APPDATA%\wallpaper-frame\approved-apps.json`.
 - Uses only what ships with Windows: Media Foundation for hardware video decoding,
-  Windows Imaging Component for images, Direct2D + DirectComposition for drawing. No extra DLLs.
+  Windows Imaging Component for images, Direct2D + DirectComposition for drawing,
+  and the Edge WebView2 Runtime (part of Windows 11) for web wallpapers. No extra DLLs.
 - Fit modes: Fill (crop), Fit (black bars), Stretch, Center. Layouts: a different wallpaper per
   monitor, the same on every monitor, or one wallpaper spanned across all of them.
   Monitors showing the same wallpaper share one decoder.
@@ -14,9 +25,9 @@ A lightweight wallpaper engine for Windows 10/11, written in Rust.
   (`app_rules`: pause / keep running / mute). Still images use no CPU or GPU after the first draw.
 - Sound is muted on first run; volume, mute and per-wallpaper overrides come from settings.
 - Playlists per monitor with an interval and optional shuffle (every item once before repeating).
-- Tray menu (right-click the icon): **Choose file…**, **Library ▸** (videos and pictures from your
-  Videos and Pictures folders and installed Wallpaper Engine workshop items), **Next**,
-  **Pause/Resume**, **Mute**, **Fit ▸**, **Layout ▸**, **Speed ▸** (0.25x–2x),
+- Tray menu (right-click the icon): **Choose file…** (also `.html`, `project.json`, `.exe`),
+  **Library ▸** (videos, pictures, web pages and programs from your Videos and Pictures folders and installed Wallpaper Engine workshop items), **Next**,
+  **Pause/Resume**, **Mute**, **Fit ▸**, **Layout ▸**, **Speed ▸** (0.25x–2x), **Web frame rate ▸**,
   **Pause when an app is fullscreen**, **Start with Windows**, **Exit**.
   Double-click the icon to pick a file. In the per-monitor layout a picked wallpaper goes to the
   monitor under the mouse.
@@ -45,7 +56,8 @@ closed). Besides what the menu sets it holds per-monitor choices (`screens`, key
 
 - `crates/app` – the program: `main.rs` (startup and loop), `app.rs` (state and commands),
   `plan.rs` (which monitor shows what, pure), `playlist.rs`, `source.rs` (video and image
-  sources), `gpu.rs` (Direct2D drawing into per-monitor swap chains), `desktop.rs` (embedding
+  sources), `live.rs` (web and program wallpapers, program approvals, now-playing events), `gpu.rs` (Direct2D drawing into per-monitor swap chains), `desktop.rs` (embedding
   behind the icons), `tray.rs`, `library.rs`, `system.rs`.
 - `crates/wf-*` – libraries: settings, fit geometry, image decoding, pause rules, Windows
-  integration, wallpaper library.
+  integration, wallpaper library, web wallpapers (`wf-web`), program wallpapers (`wf-appwall`),
+  audio capture and sound (`wf-audio`), now playing (`wf-media`).

@@ -16,14 +16,14 @@ Status: [x] done · [~] in progress · [ ] not started
 - [x] Wire all of the above into the app: playback speed 0.25–2.0x, sound/volume, playlists with Next, image rendering, Library menu, lock/display-off pause, memory trimming
 
 ## Milestone 2 — web and app wallpapers
-- [ ] Web (HTML/JS) wallpapers in WebView2, sandboxed local protocol, FPS cap, WE web API properties/audio/media shim
-- [ ] Application (.exe) wallpapers kept in a job object
-- [ ] Media byte-range streaming for web video
+- [x] Web (HTML/JS) wallpapers in WebView2, sandboxed local protocol, FPS cap, WE web API properties/audio/media shim (`wf-web`, wired into the app)
+- [x] Application (.exe) wallpapers kept in a job object, asked once per program (`wf-appwall`, wired into the app)
+- [~] Media byte-range streaming for web video (in `wf-web` with unit tests; not yet checked with a real video page)
 
 ## Milestone 3 — audio and media awareness
-- [ ] System audio capture (WASAPI loopback), spectrum/FFT with auto gain
-- [ ] Windows media info (now playing, timeline)
-- [ ] Wallpaper sound playback with volume/pause
+- [x] System audio capture (WASAPI loopback), spectrum/FFT with auto gain (`wf-audio`; fed to web pages ~30/s, runs only while one plays)
+- [~] Windows media info (now playing, timeline) (`wf-media`, forwarded to web pages; not yet checked with a live player)
+- [ ] Wallpaper sound playback with volume/pause (`SoundPlayer` is ready in `wf-audio`; first user will be scenes, which carry their own sound files)
 
 ## Milestone 4 — manager window
 - [ ] Manager UI: library grid, previews, settings, per-monitor pickers, playlists, accent colours
