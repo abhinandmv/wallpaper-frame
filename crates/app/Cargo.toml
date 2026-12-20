@@ -11,12 +11,15 @@ wf-appwall = { path = "../wf-appwall" }
 wf-audio = { path = "../wf-audio" }
 wf-fit = { path = "../wf-fit" }
 wf-images = { path = "../wf-images" }
+wf-import = { path = "../wf-import" }
 wf-library = { path = "../wf-library" }
+wf-manager = { path = "../wf-manager" }
 wf-media = { path = "../wf-media" }
 wf-pause = { path = "../wf-pause" }
 wf-settings = { path = "../wf-settings" }
 wf-system = { path = "../wf-system" }
 wf-web = { path = "../wf-web" }
+wf-workshop = { path = "../wf-workshop" }
 windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Win32_Foundation",

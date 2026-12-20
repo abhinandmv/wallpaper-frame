@@ -205,6 +205,18 @@ pub struct Settings {
     pub app_rules: Vec<AppRule>,
     /// Keyed by wallpaper id or path.
     pub sound_tweaks: BTreeMap<String, SoundTweak>,
+    /// Pause while any window is maximised.
+    #[serde(deserialize_with = "or_default")]
+    pub pause_maximized: bool,
+    /// Extra folders scanned for wallpapers.
+    #[serde(deserialize_with = "or_default")]
+    pub library_folders: Vec<String>,
+    /// Favourite wallpaper ids.
+    #[serde(deserialize_with = "or_default")]
+    pub favourites: Vec<String>,
+    /// User property values per wallpaper id: `{ id: { key: value } }`, as project.json stores them.
+    #[serde(deserialize_with = "or_default")]
+    pub property_values: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
 }
 
 impl Default for Settings {
@@ -224,6 +236,10 @@ impl Default for Settings {
             playlists: Vec::new(),
             app_rules: Vec::new(),
             sound_tweaks: BTreeMap::new(),
+            pause_maximized: false,
+            library_folders: Vec::new(),
+            favourites: Vec::new(),
+            property_values: BTreeMap::new(),
         }
     }
 }
@@ -274,6 +290,16 @@ impl Settings {
             t.volume = t.volume.map(|v| v.min(100));
             !id.trim().is_empty() && !t.is_empty()
         });
+        let mut folders = HashSet::new();
+        self.library_folders.retain_mut(|f| {
+            *f = f.trim().to_string();
+            !f.is_empty() && folders.insert(item_key(f))
+        });
+        let mut favs = HashSet::new();
+        self.favourites
+            .retain(|id| !id.trim().is_empty() && favs.insert(id.clone()));
+        self.property_values
+            .retain(|id, values| !id.trim().is_empty() && !values.is_empty());
     }
 
     /// Fit mode for a monitor: its own override, else the global one.

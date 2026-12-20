@@ -1,10 +1,11 @@
-//! The tray "Library": wallpapers found in Videos, Pictures and Wallpaper Engine's workshop
-//! folders, scanned once on a background thread.
+//! The library: wallpapers found in Videos, Pictures, the user's extra folders, installed
+//! workshop items and our own imports and downloads, scanned on a background thread.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
 use wf_library::{Catalog, Item, Kind};
+use wf_manager::ipc::WallpaperInfo;
 
 /// Most items the tray submenu lists.
 pub const MENU_LIMIT: usize = 30;
@@ -15,32 +16,62 @@ pub struct Entry {
     pub path: String,
 }
 
-/// Starts the scan; the result arrives once on the returned channel.
-pub fn scan_in_background() -> Receiver<Vec<Entry>> {
+/// One finished scan: the items, the manager's view of them (sizes are read here, off the
+/// UI thread) and what was skipped.
+pub struct Scan {
+    pub items: Vec<Item>,
+    pub infos: Vec<WallpaperInfo>,
+    pub warnings: Vec<String>,
+}
+
+/// Starts a scan; the result arrives once on the returned channel.
+/// `extra` is the user's own library folders.
+pub fn scan_in_background(extra: Vec<String>) -> Receiver<Scan> {
     let (tx, rx) = channel();
     let _ = std::thread::Builder::new().name("library scan".into()).spawn(move || {
-        let _ = tx.send(menu_entries(Catalog::scan(&roots()).items));
+        let cat = Catalog::scan(&roots(&extra));
+        let managed = downloads_dir();
+        let infos = cat.items.iter().map(|i| WallpaperInfo::from_item(i, &managed)).collect();
+        let _ = tx.send(Scan { items: cat.items, infos, warnings: cat.warnings });
     });
     rx
 }
 
-fn roots() -> Vec<PathBuf> {
+/// Our own folder: imports and online downloads land here, and only here may the manager delete.
+pub fn downloads_dir() -> PathBuf {
+    wf_manager::guard::downloads_dir()
+}
+
+pub fn imports_dir() -> PathBuf {
+    downloads_dir().join("imported")
+}
+
+pub fn online_dir() -> PathBuf {
+    downloads_dir().join("online")
+}
+
+/// Folders to scan: Videos, Pictures, the user's extra folders, workshop content and ours.
+/// Missing folders are left out so they don't show up as scan warnings.
+pub fn roots(extra: &[String]) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .map(|home| vec![home.join("Videos"), home.join("Pictures")])
         .unwrap_or_default();
+    roots.extend(extra.iter().map(PathBuf::from));
     roots.extend(wf_library::installed_workshop_dirs());
+    roots.push(downloads_dir());
+    roots.retain(|r| Path::new(r).is_dir());
     roots
 }
 
 /// Items we can play today, sorted by title, capped for the menu.
-pub fn menu_entries(items: Vec<Item>) -> Vec<Entry> {
+pub fn menu_entries(items: &[Item]) -> Vec<Entry> {
     let mut entries: Vec<Entry> = items
-        .into_iter()
+        .iter()
         .filter(|i| matches!(i.kind, Kind::Video | Kind::Image | Kind::Gif | Kind::Web | Kind::Application))
         .filter_map(|i| {
-            let path = i.entry?.to_string_lossy().into_owned();
-            Some(Entry { title: i.title, path })
+            let path = i.entry.as_ref()?.to_string_lossy().into_owned();
+            Some(Entry { title: i.title.clone(), path })
         })
         .collect();
     entries.sort_by_cached_key(|e| (e.title.to_lowercase(), e.path.clone()));
@@ -75,14 +106,14 @@ mod tests {
             item("Demo", Kind::Application, Some("demo.exe")),
             item("preset", Kind::Video, None),
         ];
-        let titles: Vec<_> = menu_entries(items).into_iter().map(|e| e.title).collect();
+        let titles: Vec<_> = menu_entries(&items).into_iter().map(|e| e.title).collect();
         assert_eq!(titles, ["apple", "Demo", "Mango", "site", "zebra"]);
     }
 
     #[test]
     fn caps_the_menu() {
-        let items = (0..100).map(|i| item(&format!("w{i:03}"), Kind::Video, Some("x.mp4"))).collect();
-        let got = menu_entries(items);
+        let items: Vec<Item> = (0..100).map(|i| item(&format!("w{i:03}"), Kind::Video, Some("x.mp4"))).collect();
+        let got = menu_entries(&items);
         assert_eq!(got.len(), MENU_LIMIT);
         assert_eq!(got[0].title, "w000");
     }

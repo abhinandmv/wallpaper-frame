@@ -22,6 +22,8 @@ use crate::system::{self, Monitor};
 use crate::tray::{self, Cmd, MenuState, Pick};
 use crate::desktop;
 
+mod hub;
+
 const PROBE_EVERY: Duration = Duration::from_secs(1);
 /// Media Foundation keeps allocating for a moment after a file opens; trim after that.
 const TRIM_AFTER_LOAD: Duration = Duration::from_secs(4);
@@ -55,8 +57,12 @@ pub struct App {
     playlists: Playlists,
     rng: Rng,
     library: Option<Vec<Entry>>,
-    library_scan: Option<Receiver<Vec<Entry>>>,
-    _hotkeys: Option<Hotkeys>,
+    library_scan: Option<Receiver<library::Scan>>,
+    /// Everything the last scan found, and the manager's view of it.
+    catalog: Vec<wf_library::Item>,
+    infos: Vec<wf_manager::ipc::WallpaperInfo>,
+    hub: hub::Hub,
+    hotkeys: Option<Hotkeys>,
     approvals: Approvals,
     /// System audio for web pages; only while one plays.
     capture: Option<wf_audio::LoopbackCapture>,
@@ -70,6 +76,7 @@ pub struct App {
 impl App {
     pub fn new(gpu: Gpu, tray: HWND, settings: Settings, settings_path: Option<PathBuf>) -> Self {
         let hotkeys = settings.hotkeys.then(|| hotkeys::register(Some(tray)));
+        let scan = library::scan_in_background(settings.library_folders.clone());
         let approvals = Approvals::load(settings_path.as_ref().and_then(|p| Some(p.parent()?.join("approved-apps.json"))));
         let mut app = Self {
             lives: Vec::new(),
@@ -95,8 +102,11 @@ impl App {
             playlists: Playlists::default(),
             rng: Rng::from_clock(),
             library: None,
-            library_scan: Some(library::scan_in_background()),
-            _hotkeys: hotkeys,
+            library_scan: Some(scan),
+            catalog: Vec::new(),
+            infos: Vec::new(),
+            hub: hub::Hub::new(tray),
+            hotkeys,
             approvals,
             capture: None,
             next_audio: Instant::now(),
@@ -106,10 +116,6 @@ impl App {
         };
         app.playlists.sync(&app.settings, &mut app.rng, Instant::now());
         app
-    }
-
-    pub fn tray(&self) -> HWND {
-        self.tray
     }
 
     /// Recreates one wallpaper window per monitor behind the desktop icons.
@@ -237,7 +243,7 @@ impl App {
                 continue;
             }
             let muted = self.settings.sound.muted || self.settings.sound_for(&path).muted;
-            match Live::open(what, &path, target, rect, self.settings.fps_cap, muted) {
+            match Live::open(what, &path, target, rect, (self.settings.fps_cap, muted), &self.settings.property_values) {
                 Ok(l) => {
                     // Pages that start while now-playing already runs get the current state.
                     if let Some(m) = &self.media {
@@ -293,6 +299,7 @@ impl App {
                     (r.exe.clone(), rule)
                 })
                 .collect(),
+            pause_on_maximized: self.settings.pause_maximized,
             manual_pause: self.user_paused,
             ..Policy::default()
         }
@@ -399,9 +406,9 @@ impl App {
         if let Some(rx) = &self.library_scan
             && let Ok(found) = rx.try_recv()
         {
-            self.library = Some(found);
-            self.library_scan = None;
+            self.scanned(found);
         }
+        self.serve(now);
         if self.trim_at.is_some_and(|t| now >= t) {
             self.trim_at = None;
             system::trim_memory();
@@ -525,6 +532,7 @@ impl App {
     pub fn handle(&mut self, cmd: Cmd) -> bool {
         match cmd {
             Cmd::Menu => return self.menu(),
+            Cmd::Manager => self.open_manager(),
             Cmd::Choose => {
                 if let Some(p) = system::choose_file().map(live::resolve_pick) {
                     let key = self.pick_target();
@@ -565,6 +573,12 @@ impl App {
         };
         let Some(pick) = tray::show_menu(self.tray, &state) else { return true };
         match pick {
+            Pick::Manager => self.open_manager(),
+            Pick::Import => {
+                if let Some(p) = system::choose_import() {
+                    self.import(p.into());
+                }
+            }
             Pick::Choose => return self.handle(Cmd::Choose),
             Pick::Library(i) => {
                 if let Some(e) = self.library.as_ref().and_then(|l| l.get(i)) {
@@ -625,6 +639,7 @@ impl App {
 
     /// Removes our windows so the normal wallpaper shows again.
     pub fn shut_down(&mut self) {
+        self.close_manager();
         self.capture = None;
         self.media = None;
         self.lives.clear(); // closes pages and programs

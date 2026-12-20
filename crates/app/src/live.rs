@@ -145,8 +145,16 @@ pub struct Live {
 }
 
 impl Live {
-    /// Opens `path` on the monitor at `rect` (virtual-screen pixels).
-    pub fn open(what: What, path: &str, target: Target, rect: RECT, fps: u32, muted: bool) -> Result<Self, String> {
+    /// Opens `path` on the monitor at `rect` (virtual-screen pixels). Web pages start with
+    /// their project.json properties and the user's `values` for them.
+    pub fn open(
+        what: What,
+        path: &str,
+        target: Target,
+        rect: RECT,
+        (fps, muted): (u32, bool),
+        values: &std::collections::BTreeMap<String, Map<String, Value>>,
+    ) -> Result<Self, String> {
         let hwnd = desktop::create_window(rect, true).ok_or("couldn't create a window for it")?;
         let host = Host(hwnd);
         desktop::attach(hwnd, target, rect);
@@ -154,7 +162,8 @@ impl Live {
         let view = match what {
             What::Web => {
                 let (folder, entry) = web_root(Path::new(path)).ok_or("not a file")?;
-                let options = WebOptions { fps, properties: web_properties(&folder), muted, ..WebOptions::default() };
+                let properties = crate::manage::merged_properties(&folder, values);
+                let options = WebOptions { fps, properties, muted, ..WebOptions::default() };
                 View::Web(WebWallpaper::create(hwnd, inner, &folder, &entry, &options).map_err(|e| e.to_string())?)
             }
             What::App => {
@@ -202,6 +211,12 @@ impl Live {
     pub fn set_fps(&self, fps: u32) {
         if let View::Web(w) = &self.view {
             let _ = w.set_fps(fps);
+        }
+    }
+
+    pub fn send_properties(&self, changes: &Map<String, Value>) {
+        if let View::Web(w) = &self.view {
+            let _ = w.send_properties(changes);
         }
     }
 

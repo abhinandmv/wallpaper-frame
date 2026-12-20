@@ -383,3 +383,38 @@ fn sound_tweak_overrides_only_the_fields_it_sets() {
     );
     assert_eq!(s.sound_for(wp).volume, 100);
 }
+
+#[test]
+fn manager_fields_round_trip_tidy_and_tolerate_bad_values() {
+    let tmp = TempDir::new("manager");
+    let path = tmp.0.join("settings.json");
+    let mut s = Settings {
+        pause_maximized: true,
+        library_folders: vec![r" D:\Walls ".into(), "".into(), r"d:/walls/".into(), r"E:\More".into()],
+        favourites: vec!["wf-1".into(), "wf-1".into(), " ".into(), "123".into()],
+        ..Settings::default()
+    };
+    s.property_values.insert("wf-1".into(), serde_json::json!({ "speed": 3, "tint": "1 0 0" }).as_object().unwrap().clone());
+    s.property_values.insert("wf-2".into(), serde_json::Map::new());
+    save(&s, &path).unwrap();
+    let got = load(&path).settings;
+    assert!(got.pause_maximized);
+    assert_eq!(got.library_folders, [r"D:\Walls", r"E:\More"]);
+    assert_eq!(got.favourites, ["wf-1", "123"]);
+    assert_eq!(got.property_values.len(), 1, "empty value maps are dropped");
+    assert_eq!(got.property_values["wf-1"]["speed"], 3);
+
+    // Wrong shapes fall back to defaults for that field only.
+    fs::write(
+        &path,
+        r#"{ "speed": 1.5, "pause_maximized": "yes", "library_folders": 7, "favourites": {"a":1}, "property_values": [1] }"#,
+    )
+    .unwrap();
+    let loaded = load(&path);
+    assert!(loaded.problem.is_none(), "{:?}", loaded.problem);
+    assert_eq!(loaded.settings.speed, 1.5);
+    assert!(!loaded.settings.pause_maximized);
+    assert!(loaded.settings.library_folders.is_empty());
+    assert!(loaded.settings.favourites.is_empty());
+    assert!(loaded.settings.property_values.is_empty());
+}

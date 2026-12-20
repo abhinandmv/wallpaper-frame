@@ -8,6 +8,7 @@ mod desktop;
 mod gpu;
 mod library;
 mod live;
+mod manage;
 mod plan;
 mod playlist;
 mod source;
@@ -38,7 +39,7 @@ fn main() {
     }
     let guard = match single_instance::acquire() {
         Ok(Instance::Primary(guard)) => guard,
-        Ok(Instance::Secondary) => return, // the running copy shows a balloon
+        Ok(Instance::Secondary) => return, // the running copy opens its manager window
         Err(e) => {
             system::message(&format!("Couldn't start: {e}"), true);
             return;
@@ -107,7 +108,8 @@ fn main() {
             }
         }
         if guard.wait_for_activation(Duration::ZERO) {
-            tray::balloon(app.tray(), "wallpaper frame is already running", "Right-click this icon for options.");
+            // Someone started a second copy: show them the window they were after.
+            app.open_manager();
         }
 
         let now = Instant::now();

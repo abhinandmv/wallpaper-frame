@@ -33,6 +33,8 @@ pub const SURFACE_CLASS: PCWSTR = w!("WallpaperFrameSurface");
 pub enum Cmd {
     Menu,
     Choose,
+    /// Open or focus the manager window.
+    Manager,
     Reattach,
     Hotkey(HotkeyAction),
     Locked(bool),
@@ -150,7 +152,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         WM_TRAY => {
             match lparam.0 as u32 {
                 WM_RBUTTONUP => push(Cmd::Menu),
-                WM_LBUTTONDBLCLK => push(Cmd::Choose),
+                WM_LBUTTONDBLCLK => push(Cmd::Manager),
                 _ => {}
             }
             return LRESULT(0);
@@ -204,7 +206,9 @@ pub struct MenuState<'a> {
 /// What the user picked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pick {
+    Manager,
     Choose,
+    Import,
     Library(usize),
     Next,
     Pause,
@@ -247,6 +251,8 @@ fn id_for(pick: Pick) -> usize {
         Pick::PauseFullscreen => 5,
         Pick::StartWithWindows => 6,
         Pick::Exit => 7,
+        Pick::Manager => 8,
+        Pick::Import => 9,
         Pick::Library(i) => ID_LIBRARY + i,
         Pick::Fit(f) => ID_FIT + FITS.iter().position(|(m, _)| *m == f).unwrap_or(0),
         Pick::Layout(l) => ID_LAYOUT + LAYOUTS.iter().position(|(m, _)| *m == l).unwrap_or(0),
@@ -264,6 +270,8 @@ pub fn pick_for(id: usize) -> Option<Pick> {
         5 => Pick::PauseFullscreen,
         6 => Pick::StartWithWindows,
         7 => Pick::Exit,
+        8 => Pick::Manager,
+        9 => Pick::Import,
         _ if id >= ID_LIBRARY => Pick::Library(id - ID_LIBRARY),
         _ if (ID_FPS..ID_FPS + FPS_CAPS.len()).contains(&id) => Pick::Fps(FPS_CAPS[id - ID_FPS].0),
         _ if (ID_SPEED..ID_SPEED + SPEEDS.len()).contains(&id) => Pick::Speed(SPEEDS[id - ID_SPEED]),
@@ -292,7 +300,10 @@ pub fn show_menu(hwnd: HWND, s: &MenuState) -> Option<Pick> {
             Some(m)
         };
 
+        add(menu, false, Pick::Manager, "Open wallpaper frame…");
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         add(menu, false, Pick::Choose, "Choose file…");
+        add(menu, false, Pick::Import, "Import…");
         if let Some(lib) = sub("Library") {
             match s.library {
                 None => {
@@ -355,7 +366,9 @@ mod tests {
     #[test]
     fn every_pick_round_trips_through_its_menu_id() {
         let mut picks = vec![
+            Pick::Manager,
             Pick::Choose,
+            Pick::Import,
             Pick::Next,
             Pick::Pause,
             Pick::Mute,

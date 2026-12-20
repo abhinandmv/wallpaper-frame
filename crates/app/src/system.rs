@@ -1,4 +1,8 @@
-//! Small Windows helpers: monitors, dialogs, memory and priority, lock / display-off notices.
+//! Small Windows helpers: monitors, dialogs, memory and priority, lock / display-off notices,
+//! Recycle Bin and Explorer.
+
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -13,12 +17,15 @@ use windows::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass, SetProcessWorkingSetSize,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+use windows::Win32::UI::Shell::{
+    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FileOpenDialog,
+    IFileOpenDialog, SHFILEOPSTRUCTW, SHFileOperationW, SIGDN_FILESYSPATH,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     DEVICE_NOTIFY_WINDOW_HANDLE, GetCursorPos, IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONWARNING, MB_YESNO,
     MessageBoxW,
 };
-use windows::core::{BOOL, HSTRING, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
 /// One display: stable-ish id (`\\.\DISPLAY1`), virtual-screen rect and HMONITOR value.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,33 +86,78 @@ pub fn confirm(text: &str) -> bool {
 }
 
 pub fn choose_file() -> Option<String> {
+    open_dialog(
+        w!("Choose a wallpaper"),
+        &[
+            (
+                w!("Wallpapers"),
+                w!("*.mp4;*.m4v;*.mov;*.wmv;*.mkv;*.avi;*.webm;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.html;*.htm;project.json;*.exe"),
+            ),
+            (w!("Videos"), w!("*.mp4;*.m4v;*.mov;*.wmv;*.mkv;*.avi;*.webm")),
+            (w!("Images and GIFs"), w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff")),
+            (w!("Web pages"), w!("*.html;*.htm;project.json")),
+            (w!("Programs"), w!("*.exe")),
+            (w!("All files"), w!("*.*")),
+        ],
+    )
+}
+
+/// A wallpaper archive or file to copy into the library.
+pub fn choose_import() -> Option<String> {
+    open_dialog(
+        w!("Import a wallpaper"),
+        &[
+            (
+                w!("Wallpapers and archives"),
+                w!("*.zip;*.7z;*.mp4;*.m4v;*.mov;*.wmv;*.mkv;*.avi;*.webm;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.html;*.htm"),
+            ),
+            (w!("Archives"), w!("*.zip;*.7z")),
+            (w!("All files"), w!("*.*")),
+        ],
+    )
+}
+
+fn open_dialog(title: PCWSTR, filters: &[(PCWSTR, PCWSTR)]) -> Option<String> {
+    let specs: Vec<COMDLG_FILTERSPEC> = filters.iter().map(|&(name, spec)| COMDLG_FILTERSPEC { pszName: name, pszSpec: spec }).collect();
     // SAFETY: standard Windows file-open dialog; the returned string is freed with CoTaskMemFree.
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let filters = [
-            COMDLG_FILTERSPEC {
-                pszName: w!("Wallpapers"),
-                pszSpec: w!(
-                    "*.mp4;*.m4v;*.mov;*.wmv;*.mkv;*.avi;*.webm;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.html;*.htm;project.json;*.exe"
-                ),
-            },
-            COMDLG_FILTERSPEC { pszName: w!("Videos"), pszSpec: w!("*.mp4;*.m4v;*.mov;*.wmv;*.mkv;*.avi;*.webm") },
-            COMDLG_FILTERSPEC {
-                pszName: w!("Images and GIFs"),
-                pszSpec: w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff"),
-            },
-            COMDLG_FILTERSPEC { pszName: w!("Web pages"), pszSpec: w!("*.html;*.htm;project.json") },
-            COMDLG_FILTERSPEC { pszName: w!("Programs"), pszSpec: w!("*.exe") },
-            COMDLG_FILTERSPEC { pszName: w!("All files"), pszSpec: w!("*.*") },
-        ];
-        dialog.SetFileTypes(&filters).ok()?;
-        dialog.SetTitle(w!("Choose a wallpaper")).ok()?;
+        dialog.SetFileTypes(&specs).ok()?;
+        dialog.SetTitle(title).ok()?;
         dialog.Show(None).ok()?; // errors when the user cancels
         let raw = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let path = raw.to_string().ok();
         CoTaskMemFree(Some(raw.0 as _));
         path
     }
+}
+
+/// Moves a file or folder to the Recycle Bin (never a permanent delete without asking:
+/// where there is no Recycle Bin, Windows warns first).
+pub fn recycle(path: &Path) -> Result<(), String> {
+    let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(from.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING).0 as u16,
+        ..Default::default()
+    };
+    // SAFETY: `from` is double-NUL terminated and outlives the call.
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code != 0 {
+        return Err(format!("Windows couldn't move it to the Recycle Bin (error {code:#x})."));
+    }
+    if op.fAnyOperationsAborted.as_bool() {
+        return Err("Deleting was cancelled.".into());
+    }
+    Ok(())
+}
+
+/// Opens Explorer with `path` selected.
+pub fn reveal(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    // Library paths can't contain quotes, so quoting is enough here.
+    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
 }
 
 /// Hands unused memory back to Windows (it pages back in on demand).
