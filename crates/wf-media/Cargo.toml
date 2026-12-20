@@ -1,0 +1,16 @@
+[package]
+name = "wf-media"
+description = "Now-playing info (title, artist, art, playback state, timeline) from Windows media sessions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    "Storage_Streams",
+] }
