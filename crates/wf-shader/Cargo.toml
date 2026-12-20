@@ -1,0 +1,14 @@
+[package]
+name = "wf-shader"
+description = "Translates Wallpaper Engine GLSL-dialect shaders to HLSL and compiles them for Direct3D 11"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json = { workspace = true }
+windows-core = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D_Fxc",
+] }
