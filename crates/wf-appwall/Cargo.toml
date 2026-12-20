@@ -1,0 +1,21 @@
+[package]
+name = "wf-appwall"
+description = "Run a chosen program (.exe) as a live wallpaper, kept inside a job object"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+windows = { workspace = true, features = ["Win32_UI_Shell"] }
