@@ -312,6 +312,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "wf-manager"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "webview2-com",
+ "wf-library",
+ "wf-settings",
+ "wf-web",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "wf-media"
 version = "0.2.0"
 dependencies = [

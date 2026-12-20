@@ -1,0 +1,10 @@
+[package]
+name = "wf-puppet"
+description = "Skeletal (puppet) animation evaluation for Wallpaper Engine models: pose sampling, layer blending, skinning palettes, morph weights"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wf-pkg = { path = "../wf-pkg" }
+wf-scene = { path = "../wf-scene" }
