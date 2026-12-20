@@ -1,0 +1,152 @@
+//! Opens the real manager window (hidden) over the demo backend and drives it through the page.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
+use wf_manager::demo::{DemoBackend, sample_library};
+use wf_manager::{Manager, ManagerOptions};
+use wf_web::WebError;
+
+fn pump() {
+    // SAFETY: draining this thread's queue with a local MSG.
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+/// Runs `script` (which must set `window.__probe`) and waits for the value.
+fn probe(m: &Manager, script: &str) -> Value {
+    m.run_script(&format!("window.__probe = undefined; {script}; 0"), Duration::from_secs(10)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let raw = m.run_script("window.__probe === undefined ? null : window.__probe", Duration::from_secs(10)).unwrap();
+        let v: Value = serde_json::from_str(&raw).unwrap();
+        if !v.is_null() {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "page never answered: {script}");
+        std::thread::sleep(Duration::from_millis(30));
+        pump();
+    }
+}
+
+/// Process ids whose parent is `pid`.
+fn children(pid: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    // SAFETY: ToolHelp snapshot walk with a correctly sized entry; handle closed after.
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok {
+            if e.th32ParentProcessID == pid {
+                out.push(e.th32ProcessID);
+            }
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    out
+}
+
+/// Waits (pumping messages) until the process exits. True if it did.
+fn wait_exit(pid: u32, timeout: Duration) -> bool {
+    // SAFETY: opening a process for SYNCHRONIZE only; handle closed below.
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
+        return true; // already gone
+    };
+    let deadline = Instant::now() + timeout;
+    let mut gone = false;
+    while Instant::now() < deadline {
+        // SAFETY: waiting on our own process handle.
+        if unsafe { WaitForSingleObject(handle, 50) } == WAIT_OBJECT_0 {
+            gone = true;
+            break;
+        }
+        pump();
+    }
+    // SAFETY: closing the handle opened above.
+    unsafe {
+        let _ = CloseHandle(HANDLE(handle.0));
+    }
+    gone
+}
+
+#[test]
+fn manager_window_answers_the_page_and_frees_webview2_on_close() {
+    let dir = std::env::temp_dir().join(format!("wf-manager-it-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (lib, managed) = sample_library(&dir).unwrap();
+    let options = ManagerOptions {
+        data_dir: dir.join("webview"),
+        thumbs_dir: dir.join("thumbs"),
+        visible: false,
+        timeout: Duration::from_secs(30),
+    };
+    let backend = DemoBackend::new(vec![lib, managed.clone()], managed);
+    let m = match Manager::open_with(None, Box::new(backend), options) {
+        Ok(m) => m,
+        Err(WebError::RuntimeMissing) => {
+            eprintln!("skipped: the WebView2 runtime is not installed");
+            return;
+        }
+        Err(e) => panic!("open failed: {e}"),
+    };
+    m.wait_ready(Duration::from_secs(30)).expect("page reported ready");
+    assert!(m.is_open() && m.is_ready());
+
+    // A request sent from JS reaches the backend and comes back typed.
+    let res = probe(&m, "wf.call({op:'get_state'}).then(r => window.__probe = r)");
+    assert_eq!(res["kind"], "state", "{res}");
+    let items = res["state"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 4, "{res}");
+    let aurora = items.iter().find(|i| i["title"] == "Aurora Drift").unwrap();
+    assert_eq!(aurora["kind"], "web");
+    assert_eq!(aurora["properties"].as_array().unwrap().len(), 8);
+    let id = aurora["id"].as_str().unwrap().to_string();
+    let peak = items.iter().find(|i| i["title"] == "Downloaded Peak").unwrap();
+    assert_eq!(peak["deletable"], true);
+    assert!(items.iter().filter(|i| i["deletable"] == true).count() == 1);
+
+    // Mutations round-trip; the page sees the new state.
+    let res = probe(&m, &format!("wf.call({{op:'set_wallpaper', id:'{id}', monitor:'TEST'}}).then(r => window.__probe = r)"));
+    assert_eq!(res["state"]["settings"]["screens"]["TEST"]["wallpaper"], id.as_str(), "{res}");
+    let res = probe(&m, "wf.call({op:'launch_missiles'}).then(r => window.__probe = r)");
+    assert_eq!(res["kind"], "error", "{res}");
+
+    // Thumbnails are served by id through the private origin (answered off the UI thread).
+    let res = probe(&m, &format!("fetch('/thumb/{id}').then(r => r.arrayBuffer().then(b => window.__probe = [r.status, r.headers.get('content-type'), new Uint8Array(b)[0]]))"));
+    assert_eq!(res, serde_json::json!([200, "image/jpeg", 0xff]), "{res}");
+    let res = probe(&m, "fetch('/thumb/nope').then(r => window.__probe = r.status)");
+    assert_eq!(res, 404);
+    let res = probe(&m, "fetch('/thumb/..%2f..%2fapp.js').then(r => window.__probe = r.status)");
+    assert_eq!(res, 400);
+
+    // Pushes reach the page.
+    m.push(wf_manager::Event::Notice { level: wf_manager::ipc::NoticeLevel::Info, text: "hello from rust".into() });
+    let res = probe(&m, "setTimeout(() => window.__probe = document.getElementById('toasts').textContent, 100)");
+    assert!(res.as_str().unwrap().contains("hello from rust"), "{res}");
+
+    // Closing frees WebView2 completely: the browser process and its children exit.
+    let pid = m.browser_pid().expect("browser pid");
+    let kids = children(pid);
+    m.close();
+    assert!(!m.is_open());
+    assert!(wait_exit(pid, Duration::from_secs(20)), "WebView2 browser process {pid} still running");
+    for kid in kids {
+        assert!(wait_exit(kid, Duration::from_secs(10)), "WebView2 child {kid} still running");
+    }
+    drop(m);
+    let _ = std::fs::remove_dir_all(PathBuf::from(&dir));
+}

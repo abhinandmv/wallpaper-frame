@@ -549,7 +549,6 @@ name = "wf-render"
 version = "0.2.0"
 dependencies = [
  "serde_json",
- "wf-images",
  "wf-library",
  "wf-pkg",
  "wf-scene",
