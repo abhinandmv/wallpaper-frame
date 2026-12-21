@@ -35,6 +35,11 @@ pub(crate) fn com_init() {
 
 /// Decodes PNG/JPEG/BMP/GIF (first frame) bytes to straight RGBA.
 pub fn decode(bytes: &[u8]) -> Result<Rgba, RenderError> {
+    decode_sized(bytes, None)
+}
+
+/// Like [`decode`], resampled to `size` (width, height) when given.
+pub fn decode_sized(bytes: &[u8], size: Option<(u32, u32)>) -> Result<Rgba, RenderError> {
     com_init();
     let wrap = |e: windows_core::Error| RenderError::Asset(format!("image decode: {e}"));
     // SAFETY: every call operates on live WIC objects created here; `bytes` outlives the stream,
@@ -45,7 +50,15 @@ pub fn decode(bytes: &[u8]) -> Result<Rgba, RenderError> {
         stream.InitializeFromMemory(bytes).map_err(wrap)?;
         let decoder = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).map_err(wrap)?;
         let frame = decoder.GetFrame(0).map_err(wrap)?;
-        let rgba = WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &frame).map_err(wrap)?;
+        let source: IWICBitmapSource = match size {
+            Some((w, h)) => {
+                let scaler = wic.CreateBitmapScaler().map_err(wrap)?;
+                scaler.Initialize(&frame, w.max(1), h.max(1), WICBitmapInterpolationModeHighQualityCubic).map_err(wrap)?;
+                scaler.into()
+            }
+            None => frame.into(),
+        };
+        let rgba = WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &source).map_err(wrap)?;
         let (mut w, mut h) = (0, 0);
         rgba.GetSize(&mut w, &mut h).map_err(wrap)?;
         let mut pixels = vec![0u8; w as usize * h as usize * 4];

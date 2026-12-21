@@ -406,6 +406,54 @@ fn effect_passes_honour_their_material_blending() {
 }
 
 #[test]
+fn media_thumbnail_textures_show_cover_art() {
+    use wf_render::MediaEvent;
+    // Now shows `$mediaThumbnail` (its material's own texture is a white placeholder), Prev
+    // overrides that slot with `$mediaPreviousThumbnail`, Swatch takes the primary colour.
+    let scene = ortho(
+        48,
+        16,
+        r#"{"id":1,"name":"BG","image":"models/bg.json","origin":"24 8 0","size":"48 16"},
+           {"id":2,"name":"Now","image":"models/now.json","origin":"8 8 0","size":"16 16"},
+           {"id":3,"name":"Prev","image":"models/now.json","origin":"24 8 0","size":"16 16",
+            "instance":{"usertextures":[{"name":"$mediaPreviousThumbnail","type":"system"}]}},
+           {"id":4,"name":"Swatch","image":"models/swatch.json","origin":"40 8 0","size":"16 16",
+            "color":{"value":"0 0 0","script":"let c = new Vec3(0, 0, 0); export function mediaThumbnailChanged(e) { c = e.primaryColor; } export function update() { return c; }"}}"#,
+    );
+    let mut r = Pkg::new(&scene)
+        .layer("bg", "normal", solid(2, 2, [60, 60, 60, 255]))
+        .add("models/now.json", r#"{"material":"materials/now.json"}"#)
+        .add("materials/now.json", r#"{"passes":[{"shader":"img","blending":"translucent","textures":["ph"],"usertextures":[{"name":"$mediaThumbnail","type":"system"}]}]}"#)
+        .add("materials/ph.tex", solid(2, 2, [255, 255, 255, 255]))
+        .add("models/swatch.json", r#"{"material":"materials/swatch.json"}"#)
+        .add("materials/swatch.json", r#"{"passes":[{"shader":"swatch"}]}"#)
+        .add("shaders/swatch.vert", VS)
+        .add("shaders/swatch.frag", "uniform vec4 g_Color4; void main() { gl_FragColor = vec4(g_Color4.rgb, 1.0); }")
+        .load(48, 16, None);
+    assert!(r.report().media_textures >= 2, "{:?}", r.report());
+    let png = |w, px: &[u8]| Some(wf_render::encode_png(&Rgba { width: w, height: 1, pixels: px.to_vec() }).into());
+    let thumb = |image| MediaEvent::Thumbnail { has_thumbnail: true, primary: [0.0; 3], secondary: [0.0; 3], tertiary: [0.0; 3], text: [0.0; 3], high_contrast: [0.0; 3], image };
+    let step = |r: &mut SceneRenderer, media: &[MediaEvent]| {
+        r.update(0.1, &FrameInputs { media, ..Default::default() });
+        r.capture().unwrap()
+    };
+
+    let img = step(&mut r, &[]);
+    assert!(near(at(&img, 8, 8), [60, 60, 60], 2), "nothing playing: placeholder is clear, not white: {:?}", at(&img, 8, 8));
+
+    let img = step(&mut r, &[MediaEvent::Status { enabled: true }, thumb(png(8, &[[255, 0, 0, 255]; 4].concat().into_iter().chain([[0, 0, 255, 255]; 4].concat()).collect::<Vec<u8>>()))]);
+    assert!(near(at(&img, 1, 8), [255, 0, 0], 3) && near(at(&img, 14, 8), [0, 0, 255], 3), "cover: {:?} {:?}", at(&img, 1, 8), at(&img, 14, 8));
+    assert!(near(at(&img, 24, 8), [60, 60, 60], 2), "no previous cover yet: {:?}", at(&img, 24, 8));
+    assert!(near(at(&img, 40, 8), [128, 0, 128], 3), "primary colour from the cover: {:?}", at(&img, 40, 8));
+
+    let img = step(&mut r, &[thumb(png(1, &[0, 200, 0, 255]))]);
+    assert!(near(at(&img, 8, 8), [0, 200, 0], 3) && near(at(&img, 17, 8), [255, 0, 0], 3), "{:?} {:?}", at(&img, 8, 8), at(&img, 17, 8));
+
+    let img = step(&mut r, &[MediaEvent::Status { enabled: false }]);
+    assert!(near(at(&img, 8, 8), [60, 60, 60], 2), "session gone: {:?}", at(&img, 8, 8));
+}
+
+#[test]
 fn layer_composites_hold_only_that_layer() {
     // Layer 5 (red, left half) has an effect, so it gets its own composite; layer 6 on the right
     // samples `_rt_imageLayerComposite_5_a` and must show red, not the green background below it.

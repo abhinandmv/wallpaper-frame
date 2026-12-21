@@ -26,7 +26,7 @@ Commands:
   mdl info <file.mdl|pkg:entry> [--json] model summary
   scene info <wallpaper> [--json]        scene node/effect/script counts
   shader check [--assets DIR] [<vert> <frag>] [--json]
-  render <wallpaper> <out.png> [--size WxH] [--time S] [--frames N] [--warp]
+  render <wallpaper> <out.png> [--size WxH] [--time S] [--frames N] [--warp] [--media-art IMG]
   compare <a.png> <b.png> [--diff out.png] [--json]
   scripts check <wallpaper> [--frames N] [--json]
   version
@@ -89,10 +89,12 @@ Exits 1 when any shader fails.
 
 const RENDER_HELP: &str = "\
 Usage: wallpaper-frame-cli render <wallpaper> <out.png> [--size WxH] [--time SECONDS]
-                              [--frames N] [--warp]
+                              [--frames N] [--warp] [--media-art IMG]
 
 Renders a scene offscreen to a PNG. The scene is stepped N frames (default 1) evenly up to
 SECONDS (default 0). Size defaults to 1920x1080. --warp uses the software rasteriser.
+--media-art feeds a made-up playing track with IMG (PNG/JPEG) as its cover before the
+first frame, for scenes with a now-playing widget.
 ";
 
 const COMPARE_HELP: &str = "\
@@ -123,7 +125,7 @@ enum Cmd {
     MdlInfo { src: String, json: bool },
     SceneInfo { wallpaper: String, json: bool },
     ShaderCheck { assets: Option<PathBuf>, pair: Option<(PathBuf, PathBuf)>, json: bool },
-    Render { wallpaper: String, out: PathBuf, size: (u32, u32), time: f32, frames: u32, warp: bool },
+    Render { wallpaper: String, out: PathBuf, size: (u32, u32), time: f32, frames: u32, warp: bool, media_art: Option<PathBuf> },
     Compare { a: PathBuf, b: PathBuf, diff: Option<PathBuf>, json: bool },
     ScriptsCheck { wallpaper: String, frames: u32, json: bool },
 }
@@ -286,7 +288,7 @@ fn parse_cmd(cmd: &str, sub: Option<&str>, rest: &[String]) -> Result<Cmd, Strin
             Cmd::ShaderCheck { assets: f.one("--assets").map(Into::into), pair, json: f.on.contains("--json") }
         }
         ("render", None) => {
-            let f = flags(rest, &["--warp"], &["--size", "--time", "--frames"], &[])?;
+            let f = flags(rest, &["--warp"], &["--size", "--time", "--frames", "--media-art"], &[])?;
             exact(&f, 2)?;
             let size = match f.one("--size") {
                 None => (1920, 1080),
@@ -300,7 +302,8 @@ fn parse_cmd(cmd: &str, sub: Option<&str>, rest: &[String]) -> Result<Cmd, Strin
             if frames == 0 {
                 return Err("--frames must be at least 1".into());
             }
-            Cmd::Render { wallpaper: f.pos[0].clone(), out: f.pos[1].clone().into(), size, time, frames, warp: f.on.contains("--warp") }
+            let media_art = f.one("--media-art").map(Into::into);
+            Cmd::Render { wallpaper: f.pos[0].clone(), out: f.pos[1].clone().into(), size, time, frames, warp: f.on.contains("--warp"), media_art }
         }
         ("compare", None) => {
             let f = flags(rest, &json, &["--diff"], &[])?;
@@ -364,7 +367,7 @@ fn run(cmd: Cmd) -> Res {
         Cmd::MdlInfo { src, json } => mdl_info(&src, json),
         Cmd::SceneInfo { wallpaper, json } => scene_info(&wallpaper, json),
         Cmd::ShaderCheck { assets, pair, json } => shader_check(assets, pair, json),
-        Cmd::Render { wallpaper, out, size, time, frames, warp } => render(&wallpaper, &out, size, time, frames, warp),
+        Cmd::Render { wallpaper, out, size, time, frames, warp, media_art } => render(&wallpaper, &out, size, time, frames, warp, media_art.as_deref()),
         Cmd::Compare { a, b, diff, json } => compare(&a, &b, diff.as_deref(), json),
         Cmd::ScriptsCheck { wallpaper, frames, json } => scripts_check(&wallpaper, frames, json),
     }
@@ -758,7 +761,7 @@ fn scene_info(wallpaper: &str, json: bool) -> Res {
     Ok(())
 }
 
-fn render(wallpaper: &str, out: &Path, size: (u32, u32), time: f32, frames: u32, warp: bool) -> Res {
+fn render(wallpaper: &str, out: &Path, size: (u32, u32), time: f32, frames: u32, warp: bool, media_art: Option<&Path>) -> Res {
     let src = resolve_wallpaper(wallpaper)?;
     if warp {
         // SAFETY: single-threaded here; nothing else reads the environment concurrently.
@@ -776,9 +779,23 @@ fn render(wallpaper: &str, out: &Path, size: (u32, u32), time: f32, frames: u32,
         "loaded: {} nodes, {} image layers, {} effects, {} programs, {} scripts, {} fallback materials",
         rep.nodes, rep.image_layers, rep.effects_loaded, rep.programs_compiled, rep.scripts_loaded, rep.fallback_materials
     );
+    let mut media = Vec::new();
+    if let Some(p) = media_art {
+        use wf_render::MediaEvent as M;
+        let image = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let title = wf_render::MediaProperties { title: "Test Track".into(), artist: "Test Artist".into(), album_title: "Test Album".into(), ..Default::default() };
+        let (c, w) = ([0.5; 3], [1.0; 3]);
+        media = vec![
+            M::Status { enabled: true },
+            M::Properties(title),
+            M::Thumbnail { has_thumbnail: true, primary: c, secondary: c, tertiary: c, text: w, high_contrast: w, image: Some(image.into()) },
+            M::Playback(wf_render::PlaybackState::Playing),
+            M::Timeline { position: 60.0, duration: 180.0 },
+        ];
+    }
     let dt = time / frames as f32;
     for _ in 0..frames {
-        r.update(dt, &wf_render::FrameInputs::default());
+        r.update(dt, &wf_render::FrameInputs { media: &std::mem::take(&mut media), ..Default::default() });
     }
     let img = r.capture().map_err(es)?;
     img.save_png(out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -1049,11 +1066,11 @@ mod tests {
     fn render_args() {
         assert_eq!(
             p("render w o.png"),
-            Ok(Cmd::Render { wallpaper: "w".into(), out: "o.png".into(), size: (1920, 1080), time: 0.0, frames: 1, warp: false })
+            Ok(Cmd::Render { wallpaper: "w".into(), out: "o.png".into(), size: (1920, 1080), time: 0.0, frames: 1, warp: false, media_art: None })
         );
         assert_eq!(
             p("render w o.png --size 320x180 --time 2.5 --frames 5 --warp"),
-            Ok(Cmd::Render { wallpaper: "w".into(), out: "o.png".into(), size: (320, 180), time: 2.5, frames: 5, warp: true })
+            Ok(Cmd::Render { wallpaper: "w".into(), out: "o.png".into(), size: (320, 180), time: 2.5, frames: 5, warp: true, media_art: None })
         );
         for b in ["render w", "render w o.png --size 0x10", "render w o.png --size big", "render w o.png --frames 0", "render w o.png --time -1"] {
             assert_eq!(bad(b), RENDER_HELP, "{b}");

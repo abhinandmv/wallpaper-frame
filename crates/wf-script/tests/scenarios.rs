@@ -358,7 +358,7 @@ export function update() { return out; }
     h.dispatch_media(&MediaEvent::Properties(props));
     h.dispatch_media(&MediaEvent::Playback(PlaybackState::Playing));
     h.dispatch_media(&MediaEvent::Timeline { position: 45.0, duration: 180.0 });
-    h.dispatch_media(&MediaEvent::Thumbnail { has_thumbnail: true, primary: [0.0; 3], secondary: [0.0, 0.5, 0.0], tertiary: [0.0; 3], text: [0.0; 3], high_contrast: [0.0; 3] });
+    h.dispatch_media(&MediaEvent::Thumbnail { has_thumbnail: true, primary: [0.0; 3], secondary: [0.0, 0.5, 0.0], tertiary: [0.0; 3], text: [0.0; 3], high_contrast: [0.0; 3], image: None });
     h.update(&tick(0.02, 0.04));
 
     assert_eq!(string_of(&h, t), "Low Tide by Various [playing]");
