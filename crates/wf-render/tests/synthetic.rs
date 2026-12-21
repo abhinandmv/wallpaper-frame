@@ -283,6 +283,10 @@ fn text_point_size_maps_to_canvas_pixels_at_any_target() {
         // left edge = origin − size/2 − padding (195 − 4) plus the H's side bearing
         let left = lit.iter().map(|p| p.0).min().unwrap() as f32 / k as f32;
         assert!((191.0..200.0).contains(&left), "target ×{k}: left edge {left}");
+        // rasterised at the target density: glyph edges stay about a pixel wide, not smeared
+        let mid = img.pixels.as_chunks::<4>().0.iter().filter(|p| (40..216).contains(&p[0])).count() as f32;
+        let full = img.pixels.as_chunks::<4>().0.iter().filter(|p| p[0] >= 216).count() as f32;
+        assert!(mid / full < 0.25, "target ×{k}: {mid} edge pixels for {full} solid ones");
     }
 }
 

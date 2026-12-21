@@ -1998,16 +1998,22 @@ impl SceneRenderer {
                     font = "Segoe UI".into();
                 }
             }
+            // rasterise at the pixel density the layer lands on screen with, so small or
+            // scaled-down text stays crisp; quarter-octave steps keep scale animations cheap
+            let m = self.world(node).0;
+            let [ow, oh] = self.ortho_size();
+            let density = (m[0][0].hypot(m[0][1]).hypot(m[0][2]) * (self.size.0 as f32 / ow).max(self.size.1 as f32 / oh)).max(1e-3);
+            let k = 2f32.powf((density.log2() * 4.0).round() / 4.0).clamp(0.125, 4.0);
             let want = TextStyle {
                 text: st.text.clone(),
                 font,
                 // points at 300 dpi: matches the text extents Wallpaper Engine saves as `size`
-                size: st.point_size.max(1.0) * 300.0 / 72.0,
+                size: st.point_size.max(1.0) * 300.0 / 72.0 * k,
                 h_align: tn.h_align.clone(),
                 v_align: tn.v_align.clone(),
-                padding: tn.padding,
-                box_size: tn.size.filter(|s| s[0] > 0.0 && s[1] > 0.0),
-                max_width: tn.max_width.as_ref().and_then(|p| p.f32(&self.user)),
+                padding: tn.padding.map(|p| p * k),
+                box_size: tn.size.filter(|s| s[0] > 0.0 && s[1] > 0.0).map(|s| s.map(|v| v * k)),
+                max_width: tn.max_width.as_ref().and_then(|p| p.f32(&self.user)).map(|w| w * k),
                 max_rows: tn.max_rows,
                 ellipsis: tn.ellipsis,
                 color: st.color.map(|c| (c * st.brightness).clamp(0.0, 1.0)),
@@ -2033,7 +2039,7 @@ impl SceneRenderer {
             } / h;
             let quad = Mesh::quad(&self.device, ox - 0.5, oy - 0.5, ox + 0.5, oy + 0.5, [1.0, 1.0])?;
             let d = &mut self.drawables[di];
-            d.size = [w, h];
+            d.size = [w / k, h / k];
             d.quad = quad;
             if let Some(b) = &mut d.base {
                 b.textures[0] = Some(TexRef::Asset(Rc::new(tex)));
