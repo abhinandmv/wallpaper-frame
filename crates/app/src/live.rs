@@ -252,7 +252,13 @@ pub fn media_events(now: Option<&wf_media::NowPlaying>, changes: wf_media::Chang
     if changes.session {
         out.push(E::Status { enabled: now.is_some() });
     }
-    let Some(np) = now else { return out };
+    let Some(np) = now else {
+        // widgets that hide on "stopped" need to hear it when nothing plays
+        if changes.session {
+            out.push(E::Playback { state: wf_web::Playback::Stopped });
+        }
+        return out;
+    };
     let all = changes.session;
     if all || changes.track {
         out.push(E::Properties {
@@ -428,7 +434,7 @@ mod tests {
         let got = media_events(Some(&no_art), Changes { track: true, ..Changes::default() });
         assert!(matches!(&got[1], E::Thumbnail { thumbnail, .. } if thumbnail.is_empty()), "a track without art clears the cover");
         let gone = media_events(None, Changes { session: true, ..Changes::default() });
-        assert_eq!(gone, [E::Status { enabled: false }]);
+        assert_eq!(gone, [E::Status { enabled: false }, E::Playback { state: wf_web::Playback::Stopped }]);
     }
 
     #[test]

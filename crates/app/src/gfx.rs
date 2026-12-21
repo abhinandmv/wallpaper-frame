@@ -148,6 +148,12 @@ pub fn scene_media(e: &wf_web::MediaEvent, art: Option<&Arc<Vec<u8>>>) -> wf_ren
     }
 }
 
+/// The events a scene hears when no media session exists.
+fn nothing_playing() -> Vec<wf_render::MediaEvent> {
+    let session = wf_media::Changes { session: true, ..Default::default() };
+    crate::live::media_events(None, session).iter().map(|e| scene_media(e, None)).collect()
+}
+
 /// A Live2D model with its animation state, which borrows the model.
 struct Puppet {
     // Field order matters: the state (borrowing `model`) drops first.
@@ -238,7 +244,8 @@ impl Gfx {
             speed: 1.0,
             last_cursor: POINT::default(),
             was_down: false,
-            media: Vec::new(),
+            // "nothing playing" until now-playing says otherwise (its watcher may start later, or never report)
+            media: if scripts { nothing_playing() } else { Vec::new() },
             sounds: Vec::new(),
             sound: (true, 0),
             rng: Rng::from_clock(),
@@ -502,6 +509,10 @@ mod tests {
             text_color: "#ffffff".into(),
             high_contrast_color: "#ffffff".into(),
         };
+        assert_eq!(
+            nothing_playing(),
+            [wf_render::MediaEvent::Status { enabled: false }, wf_render::MediaEvent::Playback(wf_render::PlaybackState::Stopped)]
+        );
         let art = Arc::new(vec![1, 2, 3]);
         let wf_render::MediaEvent::Thumbnail { has_thumbnail, primary, text, image, .. } = scene_media(&thumb, Some(&art)) else { panic!() };
         assert!(has_thumbnail && image == Some(art.clone()));
