@@ -68,6 +68,12 @@ A lightweight wallpaper engine for Windows 10/11, written in Rust.
 - One copy at a time: starting it again opens the running copy's manager window.
 - Closes cleanly on `taskkill` (without `/F`, also while the manager is open), sign-out and shutdown.
 - Runs at below-normal priority and trims its memory after loading and while paused.
+- Two processes: the tray / manager / settings process stays small (about 20 MB working set,
+  5 MB private), and a supervised worker (the same exe with `--worker`, kept in a job object)
+  does all the drawing. If the worker crashes or hangs it is restarted within a second or so
+  and the wallpapers come back; after 5 crashes in 5 minutes it is left stopped and the tray
+  menu offers **Restart wallpapers**. Crash dumps and a restart log go to
+  `%LOCALAPPDATA%\wallpaper-frame\crashes`.
 
 ## Build and run
 
@@ -90,19 +96,23 @@ closed). Besides what the menu sets it holds per-monitor choices (`screens`, key
 
 ## Code layout
 
-- `crates/app` – the program: `main.rs` (startup and loop), `app.rs` (state and commands),
+- `crates/app` – the program: `main.rs` (startup and loop; `--worker` branches into `worker.rs`),
+  `app.rs` (UI process: state, pause decisions, commands, what the worker is told),
+  `worker.rs` (the worker process: monitors, surfaces and every wallpaper that draws),
   `app/hub.rs` (manager window, background searches, downloads, imports, Workshop watcher),
   `manage.rs` (what each manager request does, pure),
   `plan.rs` (which monitor shows what, pure), `playlist.rs`, `source.rs` (video and image
-  sources), `live.rs` (web and program wallpapers, program approvals, now-playing events), `gfx.rs` (scenes and Live2D models, one renderer per monitor),
+  sources), `live.rs` (web and program wallpapers, program approvals, now-playing events), `gfx.rs` (scenes and Live2D models, one renderer per wallpaper drawn into each monitor showing it; scene sounds),
   `quality.rs` (settings → presets, what the knobs mean for each source), `gpu.rs` (graphics
   device on the chosen adapter, Direct2D / Direct3D drawing into per-monitor swap chains), `desktop.rs` (embedding
-  behind the icons), `tray.rs`, `library.rs`, `system.rs`.
+  behind the icons), `tray.rs`, `library.rs`, `system.rs`; `build.rs` embeds `assets/logo.ico` as
+  the exe, tray and window icon (with the Windows SDK's `rc.exe`; without it the build is iconless).
 - `crates/wf-*` – libraries: settings, fit geometry, image decoding, pause rules, Windows
   integration, wallpaper library, web wallpapers (`wf-web`), program wallpapers (`wf-appwall`),
   audio capture and sound (`wf-audio`), now playing (`wf-media`), the manager window
   (`wf-manager`), Workshop and online sources (`wf-workshop`), safe imports (`wf-import`), scenes (`wf-render`, `wf-scene` and friends), Live2D (`wf-live2d`),
-  quality presets and GPU choice (`wf-quality`), updates (`wf-update`).
+  quality presets and GPU choice (`wf-quality`), updates (`wf-update`), the supervised
+  worker process (`wf-worker`).
 
 ## License
 

@@ -30,7 +30,7 @@ Status: [x] done · [~] in progress · [ ] not started
 - [x] Import .zip/.7z wallpapers safely (zip-slip blocking) (`wf-import`; tray **Import…**, checked live with a good and a zip-slip archive)
 - [~] Free online sources (Wallhaven, NASA, Wikimedia) with host allow-list (`wf-workshop`; live search checked for all three; download wired but not yet run against a real picture)
 - [~] Steam Workshop browsing and subscription watcher (live browsing checked; subscribe opens Steam; the watcher runs but hasn't yet been seen reacting to a real subscription)
-- [ ] Background worker process supervised in a job object
+- [x] Background worker process supervised in a job object (`wf-worker`, wired into the app: the tray/manager process starts `wallpaper-frame.exe --worker`, which owns all drawing; state is replayed after a crash; given up after 5 crashes in 5 minutes with a tray **Restart wallpapers** item; checked live: worker killed with `/F` comes back in ~0.65 s with its wallpaper, `taskkill` without `/F` stops both in ~0.4 s)
 - [~] Updates from GitHub Releases with trusted-host check and signature check (`wf-update`, wired into the app: start-up finish/rollback, daily and manual checks, Install → download with progress → restart; checked live up to "Updates aren't set up yet", since no release signing key is built in and the repo is private)
 
 ## Milestone 5 — Wallpaper Engine scenes
@@ -40,7 +40,7 @@ Status: [x] done · [~] in progress · [ ] not started
 - [ ] Shader translation to HLSL
 - [ ] SceneScript (JavaScript) runtime with timeouts and audio/media APIs
 
-- [x] Scenes shown as wallpapers in the app (`wf-render` into each monitor's surface): quality knobs (render scale, fps, detail) and the frame-time governor, audio spectrum for audio-reactive scenes, now-playing for scripts, cursor and desktop clicks, scene sounds with Mute/volume, user properties with live updates, pause rules (checked live with three workshop scenes)
+- [x] Scenes shown as wallpapers in the app (`wf-render` into each monitor's surface): quality knobs (render scale, fps, detail) and the frame-time governor, audio spectrum for audio-reactive scenes, now-playing for scripts, cursor and desktop clicks, scene sounds with Mute/volume following each sound node's mode (loop through files, random file after a random pause, single), one renderer per scene shared by every monitor showing it, loaded off the worker's loop thread, user properties with live updates, pause rules (checked live with three workshop scenes)
 
 ## Milestone 6 — Live2D
 - [~] Cubism 3/4/5 models: masks, physics, blink, breathing, idle motions, cursor tracking, hit areas (`wf-live2d`, wired into the app with cursor tracking, desktop clicks, background colour and pause; checked live only with a synthetic model, as there is no real model on the test PC)

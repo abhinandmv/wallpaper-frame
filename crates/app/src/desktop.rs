@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Gdi::{InvalidateRect, MapWindowPoints};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, EnumChildWindows, EnumWindows, FindWindowExW, FindWindowW, GW_HWNDNEXT, GetClassNameW,
-    GetForegroundWindow, GetWindow, IsChild, SMTO_NORMAL, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE,
+    GetForegroundWindow, GetWindow, SMTO_NORMAL, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SendMessageTimeoutW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
 };
@@ -202,13 +202,24 @@ pub fn pressed_on_desktop(pt: POINT) -> bool {
     }
 }
 
-/// True when the foreground window sits inside one of `hosts`: an embedded program keeps the
-/// focus it had as a top-level window, and must not count as a fullscreen app.
-pub fn foreground_inside(mut hosts: impl Iterator<Item = HWND>) -> bool {
+/// True when the foreground window sits inside one of our wallpaper windows (which the worker
+/// process owns): an embedded program keeps the focus it had as a top-level window, and must
+/// not count as a fullscreen app.
+pub fn foreground_is_ours() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_PARENT, GetAncestor};
     // SAFETY: read-only window queries.
     unsafe {
-        let fg = GetForegroundWindow();
-        !fg.is_invalid() && hosts.any(|h| IsChild(h, fg).as_bool())
+        let mut w = GetForegroundWindow();
+        for _ in 0..64 {
+            if w.is_invalid() {
+                break;
+            }
+            if class_of(w) == "WallpaperFrameSurface" {
+                return true;
+            }
+            w = GetAncestor(w, GA_PARENT);
+        }
+        false
     }
 }
 

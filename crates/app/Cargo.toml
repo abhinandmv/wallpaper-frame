@@ -25,6 +25,7 @@ wf-system = { path = "../wf-system" }
 wf-update = { path = "../wf-update" }
 wf-web = { path = "../wf-web" }
 wf-workshop = { path = "../wf-workshop" }
+wf-worker = { path = "../wf-worker" }
 windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Win32_Foundation",

@@ -1,6 +1,9 @@
 //! wallpaper-frame: a lightweight wallpaper engine for Windows 10/11.
 //! Shows videos, still images, animated GIFs, web pages and programs behind the desktop icons, lives in the
 //! tray, and pauses while a fullscreen app or game is in front.
+//!
+//! Two processes: this one (tray, manager window, settings, library) and a supervised worker,
+//! the same exe started with `--worker`, that draws everything (see `worker.rs`).
 #![windows_subsystem = "windows"]
 
 mod app;
@@ -16,12 +19,12 @@ mod quality;
 mod source;
 mod system;
 mod tray;
+mod worker;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::WAIT_OBJECT_0;
-use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -39,6 +42,9 @@ fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    if wf_worker::is_worker_launch() {
+        return worker::run();
     }
     let guard = match single_instance::acquire() {
         Ok(Instance::Primary(guard)) => guard,
@@ -73,13 +79,6 @@ fn main() {
         },
     };
 
-    let gpu = match gpu::Gpu::new(quality::gpu_policy(settings.gpu_policy)) {
-        Ok(g) => g,
-        Err(e) => {
-            system::message(&format!("Couldn't start the graphics device: {}", e.message()), true);
-            return;
-        }
-    };
     let tray = match tray::create_window() {
         Ok(h) => h,
         Err(e) => {
@@ -89,7 +88,14 @@ fn main() {
     };
     tray::add_icon(tray);
 
-    let mut app = App::new(gpu, tray, settings, settings_path);
+    let mut app = match App::new(tray, settings, settings_path) {
+        Ok(a) => a,
+        Err(e) => {
+            tray::remove_icon(tray);
+            system::message(&format!("Couldn't start the wallpaper process: {e}"), true);
+            return;
+        }
+    };
     app.reattach();
     if let Some(p) = first {
         app.set_wallpaper(p, plan::ALL_SCREENS);
@@ -124,17 +130,11 @@ fn main() {
             app.open_manager();
         }
 
-        let now = Instant::now();
-        app.tick(now);
-        app.render(now);
+        app.tick(Instant::now());
 
-        // SAFETY: waits for the next screen refresh while a video plays, otherwise sleeps until
-        // input, a second copy starting, or the next timer.
+        // SAFETY: sleeps until input, a second copy starting, or the next timer.
         unsafe {
-            if app.video_live() && DwmFlush().is_ok() {
-                continue;
-            }
-            let wait = if app.video_live() { Duration::from_millis(8) } else { app.idle_wait(Instant::now()) };
+            let wait = app.idle_wait(Instant::now());
             let ms = wait.as_millis().min(u128::from(u32::MAX - 1)) as u32;
             activated = MsgWaitForMultipleObjects(Some(&[guard.activation_event()]), false, ms, QS_ALLINPUT) == WAIT_OBJECT_0;
         }

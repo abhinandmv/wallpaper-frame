@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::io::{self, Read, Write};
 
 /// Bump on any incompatible change to [`Command`], [`Report`] or framing.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 /// Largest frame body either side will write or accept.
 pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 
@@ -57,6 +57,12 @@ pub enum Command {
         monitor: String,
         properties: Value,
     },
+    /// Pause / mute decided for one monitor (fullscreen apps, battery, app rules...).
+    SetPlayback {
+        monitor: String,
+        paused: bool,
+        muted: bool,
+    },
     Pause,
     Resume,
     Ping {
@@ -98,6 +104,11 @@ pub enum Report {
     },
     NowPlaying {
         info: Value,
+    },
+    /// Quality preset in effect (after a retune or a governor step) and the GPU drawing.
+    Quality {
+        preset: String,
+        adapter: String,
     },
     Pong {
         id: u64,
@@ -172,6 +183,11 @@ mod tests {
                 monitor: "m".into(),
                 properties: json!({"speed": 2}),
             },
+            Command::SetPlayback {
+                monitor: "m".into(),
+                paused: true,
+                muted: false,
+            },
             Command::Pause,
             Command::Resume,
             Command::Ping { id: 9 },
@@ -199,6 +215,10 @@ mod tests {
             },
             Report::NowPlaying {
                 info: json!({"title": "t"}),
+            },
+            Report::Quality {
+                preset: "High".into(),
+                adapter: "GPU".into(),
             },
             Report::Pong { id: 1 },
         ];

@@ -1,12 +1,12 @@
 //! Wallpapers drawn with Direct3D frame by frame into a monitor's surface: Wallpaper Engine
-//! scenes (wf-render) and Live2D models (wf-live2d). Each monitor gets its own renderer.
-//!
-//! shortcut: one renderer per monitor, so a scene shown on two monitors is loaded twice;
-//! share one renderer per wallpaper (like video sources) if multi-monitor memory matters.
+//! scenes (wf-render) and Live2D models (wf-live2d). One renderer per wallpaper draws into
+//! every monitor that shows it. Loading only needs the device, so it can run off the loop thread.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
 use serde_json::{Map, Value};
 use windows::Win32::Foundation::{POINT, RECT};
@@ -15,6 +15,7 @@ use wf_live2d::{Input, Model, ModelState, Renderer};
 use wf_render::{CursorKind, FrameInputs, LoadOptions, SceneRenderer};
 
 use crate::gpu::{Gpu, Surface};
+use crate::playlist::Rng;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum What {
@@ -155,9 +156,9 @@ struct Puppet {
 }
 
 impl Puppet {
-    fn open(gpu: &Gpu, path: &str, background: [f32; 3]) -> Result<Self, String> {
+    fn open(device: &ID3D11Device, path: &str, background: [f32; 3]) -> Result<Self, String> {
         let model = Box::new(Model::load(path).map_err(|e| e.to_string())?);
-        let renderer = Renderer::new(&gpu.device, &model).map_err(|e| e.message())?;
+        let renderer = Renderer::new(device, &model).map_err(|e| e.message())?;
         // SAFETY: the model lives on the heap for as long as `self`, never moves or changes,
         // and the state that borrows it is dropped before it (field order).
         let model_ref: &'static Model = unsafe { &*std::ptr::from_ref::<Model>(&*model) };
@@ -180,10 +181,9 @@ pub struct Frame<'a> {
     pub render_scale: f32,
 }
 
-/// A scene or model shown on one monitor.
+/// A scene or model, drawn into every monitor that shows it.
 pub struct Gfx {
     pub path: String,
-    pub rect: RECT,
     view: View,
     /// Wants the system audio spectrum (scenes that say so in project.json).
     pub audio: bool,
@@ -195,32 +195,36 @@ pub struct Gfx {
     last_cursor: POINT,
     was_down: bool,
     media: Vec<wf_render::MediaEvent>,
-    sounds: Vec<(wf_audio::SoundPlayer, f32)>,
+    sounds: Vec<SoundNode>,
+    /// Sound state for players that start later: (muted, volume 0..=100).
+    sound: (bool, u8),
+    rng: Rng,
 }
 
 impl Gfx {
+    /// Loads `path` for a `size` (pixels) target; scenes also follow each target's own size.
+    /// The scene's sounds are found (and unpacked into `sound_cache`) but start with [`Self::apply`].
     pub fn open(
-        gpu: &Gpu,
+        device: &ID3D11Device,
         path: &str,
-        rect: RECT,
+        (w, h): (u32, u32),
         quality: wf_render::Quality,
         values: &BTreeMap<String, Map<String, Value>>,
+        sound_cache: &Path,
     ) -> Result<Self, String> {
-        let (w, h) = ((rect.right - rect.left).max(1) as u32, (rect.bottom - rect.top).max(1) as u32);
         let (view, audio, scripts) = match kind(path) {
-            Some(What::Live2d) => (View::Live2d(Box::new(Puppet::open(gpu, path, background(path, values))?)), false, false),
+            Some(What::Live2d) => (View::Live2d(Box::new(Puppet::open(device, path, background(path, values))?)), false, false),
             Some(What::Scene) => {
                 let folder = Path::new(path).parent().ok_or("not a file")?;
-                let options = LoadOptions { width: w, height: h, user_values: Some(scene_values(path, values)), quality, ..LoadOptions::default() };
-                let scene = SceneRenderer::load(&gpu.device, folder, options).map_err(|e| e.to_string())?;
+                let options = LoadOptions { width: w.max(1), height: h.max(1), user_values: Some(scene_values(path, values)), quality, ..LoadOptions::default() };
+                let scene = SceneRenderer::load(device, folder, options).map_err(|e| e.to_string())?;
                 let scripts = scene.report().scripts_loaded > 0;
                 (View::Scene(Box::new(scene)), wants_audio(path), scripts)
             }
             None => return Err("not a scene or Live2D model".into()),
         };
-        Ok(Self {
+        let mut g = Self {
             path: path.to_string(),
-            rect,
             view,
             audio,
             scripts,
@@ -231,7 +235,11 @@ impl Gfx {
             was_down: false,
             media: Vec::new(),
             sounds: Vec::new(),
-        })
+            sound: (true, 0),
+            rng: Rng::from_clock(),
+        };
+        g.find_sounds(sound_cache);
+        Ok(g)
     }
 
     pub fn is_paused(&self) -> bool {
@@ -252,31 +260,72 @@ impl Gfx {
                 s.pause(paused);
             }
         }
-        for (p, gain) in &self.sounds {
-            p.set_paused(paused);
-            p.set_muted(muted);
-            p.set_volume((f32::from(volume) * gain).round().clamp(0.0, 100.0) as u8);
+        self.sound = (muted, volume);
+        for s in &self.sounds {
+            if let Some(p) = &s.player {
+                s.set_sound(p, paused, self.sound);
+            }
+        }
+        if !paused {
+            self.tick_sounds(Instant::now());
         }
     }
 
-    /// Starts the scene's own sounds (call on one monitor per wallpaper only).
-    pub fn start_sounds(&mut self, cache: &Path) {
+    /// The scene's sound nodes and their files (unpacked into `cache` when only in the package).
+    fn find_sounds(&mut self, cache: &Path) {
         let View::Scene(scene) = &self.view else { return };
         let folder = Path::new(&self.path).parent().map(Path::to_path_buf).unwrap_or_default();
         for spec in scene.sounds().iter().filter(|s| !s.start_silent) {
-            // shortcut: plays the first file of each sound node (looping unless "single"); random
-            // playlists and min/max delays aren't followed yet.
-            let Some((rel, bytes)) = spec.files.first() else { continue };
-            let Some(file) = sound_file(&folder, rel, bytes.as_deref(), cache) else { continue };
-            if let Ok(p) = wf_audio::SoundPlayer::open(&file, 0, spec.mode != "single") {
-                p.set_muted(true); // `apply` sets the real sound right after
-                self.sounds.push((p, spec.volume.clamp(0.0, 1.0)));
+            let files: Vec<PathBuf> = spec.files.iter().filter_map(|(rel, bytes)| sound_file(&folder, rel, bytes.as_deref(), cache)).collect();
+            if files.is_empty() {
+                continue;
+            }
+            let at = if spec.mode == "random" { self.rng.below(files.len()) } else { 0 };
+            self.sounds.push(SoundNode {
+                files,
+                mode: spec.mode.clone(),
+                delay: (spec.min_time, spec.max_time),
+                gain: spec.volume.clamp(0.0, 1.0),
+                at,
+                player: None,
+                next_at: Some(Instant::now()),
+            });
+        }
+    }
+
+    /// Moves sound nodes along their playlists: starts files that are due, schedules the next
+    /// one when a file ends. Call while playing.
+    pub fn tick_sounds(&mut self, now: Instant) {
+        if self.paused {
+            return;
+        }
+        for s in &mut self.sounds {
+            if s.player.as_ref().is_some_and(wf_audio::SoundPlayer::is_finished) {
+                s.player = None;
+                let (pick, roll) = (self.rng.below(s.files.len()), self.rng.below(1000) as f32 / 1000.0);
+                s.next_at = after_end(&s.mode, s.at, s.files.len(), pick, roll, s.delay).map(|(at, wait)| {
+                    s.at = at;
+                    now + wait
+                });
+            }
+            if s.player.is_none() && s.next_at.is_some_and(|t| t <= now) {
+                s.next_at = None;
+                // A one-file loop loops inside the player, without a gap.
+                let looping = s.files.len() == 1 && !matches!(s.mode.as_str(), "single" | "random");
+                if let Ok(p) = wf_audio::SoundPlayer::open(&s.files[s.at], 0, looping) {
+                    s.set_sound(&p, false, self.sound);
+                    s.player = Some(p);
+                }
             }
         }
     }
 
-    pub fn has_sounds(&self) -> bool {
-        !self.sounds.is_empty()
+    /// When a sound node waits to start its next file.
+    pub fn next_sound(&self) -> Option<Instant> {
+        if self.paused {
+            return None;
+        }
+        self.sounds.iter().filter_map(|s| s.next_at).min()
     }
 
     pub fn queue_media(&mut self, events: &[wf_web::MediaEvent]) {
@@ -294,8 +343,9 @@ impl Gfx {
         self.next_at = Instant::now();
     }
 
-    /// Draws a frame if one is due; returns how long the work took.
-    pub fn frame(&mut self, gpu: &Gpu, surface: &Surface, now: Instant, f: &Frame) -> Option<Duration> {
+    /// Draws a frame into each `(surface, monitor rect)` if one is due; returns how long the work took.
+    pub fn frame(&mut self, gpu: &Gpu, targets: &[(&Surface, RECT)], now: Instant, f: &Frame) -> Option<Duration> {
+        let rect = targets.iter().map(|t| t.1).find(|r| inside(f.cursor, *r)).or(targets.first().map(|t| t.1))?;
         if self.paused || now < self.next_at {
             return None;
         }
@@ -306,23 +356,29 @@ impl Gfx {
         self.last = Some(now);
         let start = Instant::now();
 
-        let here = inside(f.cursor, self.rect);
+        let here = inside(f.cursor, rect);
         let down = f.desktop_down && here;
         let moved = here && (f.cursor.x, f.cursor.y) != (self.last_cursor.x, self.last_cursor.y);
         let events = cursor_events(self.was_down, down, moved);
         self.was_down = down;
         self.last_cursor = f.cursor;
-        let at = cursor_in(f.cursor, self.rect);
+        let at = cursor_in(f.cursor, rect);
 
-        let drawn = match &mut self.view {
+        let mut drawn = false;
+        match &mut self.view {
             View::Scene(scene) => {
                 let media = std::mem::take(&mut self.media);
                 let inputs = FrameInputs { cursor: Some(at), audio: f.audio, media: &media, cursor_events: &events };
                 scene.update(dt, &inputs);
-                gpu.draw_3d(surface, f.render_scale, |_, rtv, _, _| scene.render(rtv).map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e.to_string())))
+                for (surface, _) in targets {
+                    let r = gpu.draw_3d(surface, f.render_scale, |_, rtv, _, _| {
+                        scene.render(rtv).map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e.to_string()))
+                    });
+                    drawn |= r.is_ok();
+                }
             }
             View::Live2d(p) => {
-                let (w, h) = surface.size;
+                let (w, h) = targets.iter().find(|t| t.1 == rect).map_or((1, 1), |t| t.0.size);
                 let clip = [at[0] * 2.0 - 1.0, 1.0 - at[1] * 2.0];
                 let click = events
                     .contains(&CursorKind::Down)
@@ -330,10 +386,49 @@ impl Gfx {
                 let look = Some(clip.map(|v| v.clamp(-1.0, 1.0)));
                 p.state.update(dt, &Input { look_at: look, click });
                 let bg = p.background;
-                gpu.draw_3d(surface, f.render_scale, |ctx, rtv, w, h| p.renderer.render(ctx, &p.state, rtv, w, h, Some(bg)))
+                for (surface, _) in targets {
+                    let r = gpu.draw_3d(surface, f.render_scale, |ctx, rtv, w, h| p.renderer.render(ctx, &p.state, rtv, w, h, Some(bg)));
+                    drawn |= r.is_ok();
+                }
             }
-        };
-        drawn.ok().map(|_| start.elapsed())
+        }
+        drawn.then(|| start.elapsed())
+    }
+}
+
+/// One scene sound node, playing its files the way its playback mode says.
+struct SoundNode {
+    files: Vec<PathBuf>,
+    mode: String,
+    /// Wait range in seconds between files in "random" mode.
+    delay: (f32, f32),
+    gain: f32,
+    /// File playing or next to play.
+    at: usize,
+    player: Option<wf_audio::SoundPlayer>,
+    /// When file `at` starts; `None` while one plays or after a "single" node is done.
+    next_at: Option<Instant>,
+}
+
+impl SoundNode {
+    fn set_sound(&self, p: &wf_audio::SoundPlayer, paused: bool, (muted, volume): (bool, u8)) {
+        p.set_paused(paused);
+        p.set_muted(muted);
+        p.set_volume((f32::from(volume) * self.gain).round().clamp(0.0, 100.0) as u8);
+    }
+}
+
+/// After file `at` of `n` ends: which file comes next and how long to wait first; `None` when
+/// the node is done. "single" plays once, "random" picks file `pick` after a wait of
+/// `min..max` seconds (`roll` in 0..1), anything else ("loop") plays the files in order forever.
+fn after_end(mode: &str, at: usize, n: usize, pick: usize, roll: f32, (min, max): (f32, f32)) -> Option<(usize, Duration)> {
+    match mode {
+        "single" => None,
+        "random" => {
+            let wait = min.max(0.0) + (max - min).max(0.0) * roll.clamp(0.0, 1.0);
+            Some((pick % n.max(1), Duration::from_secs_f32(wait)))
+        }
+        _ => Some(((at + 1) % n.max(1), Duration::ZERO)),
     }
 }
 
@@ -435,6 +530,15 @@ mod tests {
     }
 
     #[test]
+    fn sound_nodes_follow_their_playback_mode() {
+        assert_eq!(after_end("single", 0, 3, 2, 0.5, (1.0, 3.0)), None);
+        assert_eq!(after_end("loop", 2, 3, 0, 0.0, (0.0, 0.0)), Some((0, Duration::ZERO)), "loops through every file in order");
+        assert_eq!(after_end("loop", 0, 3, 0, 0.0, (0.0, 0.0)), Some((1, Duration::ZERO)));
+        assert_eq!(after_end("random", 0, 3, 2, 0.5, (1.0, 3.0)), Some((2, Duration::from_secs(2))), "random file after a random wait");
+        assert_eq!(after_end("random", 0, 3, 7, 1.0, (4.0, 2.0)), Some((1, Duration::from_secs(4))), "a reversed range waits the minimum");
+    }
+
+    #[test]
     fn sounds_play_from_the_folder_or_a_cached_copy() {
         let d = std::env::temp_dir().join(format!("wf-gfx-sound-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -457,7 +561,7 @@ mod tests {
         let Ok(gpu) = Gpu::new(wf_quality::GpuPolicy::Auto) else { return eprintln!("no GPU; skipped") };
         let path = dir.join("m.model3.json").to_string_lossy().into_owned();
         assert_eq!(kind(&path), Some(What::Live2d));
-        let mut p = Puppet::open(&gpu, &path, [0.0, 1.0, 0.0]).unwrap();
+        let mut p = Puppet::open(&gpu.device, &path, [0.0, 1.0, 0.0]).unwrap();
         const N: u32 = 64;
         let desc = D3D11_TEXTURE2D_DESC {
             Width: N,

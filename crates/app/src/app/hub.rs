@@ -16,7 +16,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_NULL};
 use wf_manager::ipc::{HotkeyInfo, NoticeLevel, RemoteQuery, State};
 use wf_manager::{Event, Manager, ManagerBackend, Request, Response};
-use wf_system::hotkeys::{self, HotkeyAction};
+use wf_system::hotkeys::{self, Shortcut};
 use wf_system::startup;
 use wf_workshop::{Picture, PicturePage, WatchHandle, WorkshopPage};
 
@@ -150,11 +150,11 @@ impl ManagerBackend for Bridge {
     }
 }
 
-fn hotkey_label(a: HotkeyAction) -> &'static str {
+fn hotkey_label(a: Shortcut) -> &'static str {
     match a {
-        HotkeyAction::TogglePause => "Pause / resume",
-        HotkeyAction::ToggleMute => "Mute / unmute",
-        HotkeyAction::NextWallpaper => "Next wallpaper",
+        Shortcut::Pause => "Pause / resume",
+        Shortcut::Mute => "Mute / unmute",
+        Shortcut::Skip => "Next wallpaper",
     }
 }
 
@@ -170,6 +170,7 @@ impl App {
         let bridge = Bridge { inbox: self.hub.inbox.clone(), snapshot: self.hub.snapshot.clone() };
         match Manager::open(None, Box::new(bridge)) {
             Ok(m) => {
+                tray::set_window_icon(m.hwnd());
                 m.focus();
                 self.hub.manager = Some(m);
             }
@@ -200,10 +201,10 @@ impl App {
                 .iter()
                 .map(|a| wf_manager::ipc::AdapterView { name: a.name.clone(), luid: a.luid, integrated: a.integrated })
                 .collect(),
-            gpu_in_use: self.gpu.adapter_name(),
-            quality_now: crate::quality::label(self.quality_now).into(),
+            gpu_in_use: self.gpu_in_use.clone(),
+            quality_now: self.quality_now.clone(),
             update: self.update_version(),
-            hotkeys: HotkeyAction::ALL
+            hotkeys: Shortcut::ALL
                 .iter()
                 .map(|&a| HotkeyInfo { action: hotkey_label(a).into(), keys: a.combo() })
                 .collect(),
@@ -218,7 +219,7 @@ impl App {
     }
 
     /// Tells the user something: in the window when it's open, else from the tray icon.
-    fn notice(&self, level: NoticeLevel, text: &str) {
+    pub(super) fn notice(&self, level: NoticeLevel, text: &str) {
         if self.hub.open() {
             self.hub.push(Event::Notice { level, text: text.into() });
         } else {
@@ -340,11 +341,11 @@ impl App {
                 self.notice(NoticeLevel::Info, "Moved to the Recycle Bin.");
             }
             Effect::Properties { entry, changes } => {
-                for l in self.lives.iter().flatten().filter(|l| l.path.eq_ignore_ascii_case(&entry)) {
-                    l.send_properties(&changes);
-                }
-                for g in self.gfx.iter_mut().flatten().filter(|g| g.path.eq_ignore_ascii_case(&entry)) {
-                    g.set_values(&self.settings.property_values);
+                // Sent after the settings snapshot that holds the new values (see `sync_worker`).
+                for (m, shown) in self.monitors.iter().zip(&self.shown) {
+                    if shown.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(&entry)) {
+                        self.outgoing.push((m.id.clone(), serde_json::json!({ "entry": entry, "changes": changes })));
+                    }
                 }
             }
             Effect::CheckUpdates => self.check_updates(true),
@@ -406,8 +407,8 @@ impl App {
         Ok(())
     }
 
-    /// Applies settings the page replaced: hotkeys, start with Windows, frame cap, then
-    /// everything shown (fit, layout, playlists, speed, sound) and the pause rules.
+    /// Applies settings the page replaced: hotkeys, start with Windows, then what each monitor
+    /// shows and the pause rules. The worker picks up the rest from the new settings.
     fn settings_changed(&mut self, old: wf_settings::Settings) {
         if old.hotkeys != self.settings.hotkeys {
             self.hotkeys = None; // unregister before registering again
@@ -423,12 +424,6 @@ impl App {
                 self.settings.start_with_windows = old.start_with_windows;
                 self.notice(NoticeLevel::Error, &format!("Couldn't change start with Windows: {e}"));
             }
-        }
-        let s = &self.settings;
-        if old.gpu_policy != s.gpu_policy {
-            self.switch_gpu();
-        } else if (old.quality_mode, old.quality, old.fps_cap) != (s.quality_mode, s.quality, s.fps_cap) {
-            self.retune();
         }
         self.save();
         self.playlists.sync(&self.settings, &mut self.rng, Instant::now());

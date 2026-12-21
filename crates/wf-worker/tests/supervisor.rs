@@ -225,6 +225,9 @@ fn crash_loop_breaker_gives_up() {
     assert!(started.elapsed() >= Duration::from_millis(600));
     assert!(sup.worker_pid().is_none());
     assert_no_probes();
+    // What the tray's "Restart wallpapers" does: try again from scratch.
+    sup.restart();
+    wait_status(&sup, Duration::from_secs(5), |s| *s == Status::Starting);
     assert_eq!(sup.shutdown(Duration::from_secs(1)), Status::Stopped);
 }
 

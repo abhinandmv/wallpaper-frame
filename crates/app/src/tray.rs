@@ -11,7 +11,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, GetCursorPos,
-    HMENU, IDI_APPLICATION, LoadIconW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    GetSystemMetrics, HICON, HMENU, IDI_APPLICATION, IMAGE_ICON, LR_SHARED, LoadIconW, LoadImageW, SM_CXSMICON, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
     PBT_POWERSETTINGCHANGE, PostMessageW, RegisterClassW, RegisterWindowMessageW,
     SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP,
     WM_CLOSE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_QUERYENDSESSION, WM_LBUTTONDBLCLK, WM_NULL, WM_POWERBROADCAST, WM_RBUTTONUP,
@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 use wf_settings::{FitMode, GpuPolicy, MonitorLayout, Quality};
-use wf_system::hotkeys::{HotkeyAction, action_for};
+use wf_system::hotkeys::{Shortcut, action_for};
 
 use crate::library::Entry;
 use crate::plan::SPEEDS;
@@ -36,7 +36,7 @@ pub enum Cmd {
     /// Open or focus the manager window.
     Manager,
     Reattach,
-    Hotkey(HotkeyAction),
+    Hotkey(Shortcut),
     Locked(bool),
     DisplayOff(bool),
     Exit,
@@ -101,12 +101,41 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
         uID: 1,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: WM_TRAY,
-        // SAFETY: loads a stock system icon.
-        hIcon: unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default(),
+        // SAFETY: plain system metric query.
+        hIcon: app_icon(unsafe { GetSystemMetrics(SM_CXSMICON) }),
         ..Default::default()
     };
     copy_text(&mut nid.szTip, "wallpaper frame");
     nid
+}
+
+/// The app's icon (resource 1, embedded by build.rs) at `size` pixels; the stock
+/// application icon if the exe has none.
+pub fn app_icon(size: i32) -> HICON {
+    // SAFETY: LR_SHARED icons from our own module; the system owns and frees them.
+    unsafe {
+        let own = GetModuleHandleW(None)
+            .ok()
+            .and_then(|m| LoadImageW(Some(m.into()), PCWSTR(1 as _), IMAGE_ICON, size, size, LR_SHARED).ok());
+        match own {
+            Some(h) => HICON(h.0),
+            None => LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+        }
+    }
+}
+
+/// Gives `hwnd` the app icon at its monitor's DPI (title bar and Alt+Tab).
+pub fn set_window_icon(hwnd: HWND) {
+    use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows::Win32::UI::WindowsAndMessaging::{ICON_BIG, ICON_SMALL, SM_CXICON, SendMessageW, WM_SETICON};
+    // SAFETY: DPI queries and WM_SETICON with shared icons that outlive the window.
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let icon = app_icon(GetSystemMetricsForDpi(metric, dpi));
+            SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize)));
+        }
+    }
 }
 
 fn copy_text(dst: &mut [u16], text: &str) {
@@ -213,6 +242,8 @@ pub struct MenuState<'a> {
     pub update: Option<String>,
     /// `None` while the scan is still running.
     pub library: Option<&'a [Entry]>,
+    /// The wallpaper process was given up on after repeated crashes.
+    pub worker_failed: bool,
 }
 
 /// What the user picked.
@@ -236,6 +267,8 @@ pub enum Pick {
     Quality(Option<Quality>),
     Gpu(GpuPolicy),
     InstallUpdate,
+    /// Start the wallpaper process again after it was given up on.
+    RestartWallpapers,
     Exit,
 }
 
@@ -281,6 +314,7 @@ fn id_for(pick: Pick) -> usize {
         Pick::Manager => 8,
         Pick::Import => 9,
         Pick::InstallUpdate => 10,
+        Pick::RestartWallpapers => 11,
         Pick::Quality(q) => ID_QUALITY + QUALITIES.iter().position(|(v, _)| *v == q).unwrap_or(0),
         Pick::Gpu(g) => ID_GPU + GPUS.iter().position(|(v, _)| *v == g).unwrap_or(0),
         Pick::Library(i) => ID_LIBRARY + i,
@@ -303,6 +337,7 @@ pub fn pick_for(id: usize) -> Option<Pick> {
         8 => Pick::Manager,
         9 => Pick::Import,
         10 => Pick::InstallUpdate,
+        11 => Pick::RestartWallpapers,
         _ if id >= ID_LIBRARY => Pick::Library(id - ID_LIBRARY),
         _ if (ID_QUALITY..ID_QUALITY + QUALITIES.len()).contains(&id) => Pick::Quality(QUALITIES[id - ID_QUALITY].0),
         _ if (ID_GPU..ID_GPU + GPUS.len()).contains(&id) => Pick::Gpu(GPUS[id - ID_GPU].0),
@@ -334,6 +369,9 @@ pub fn show_menu(hwnd: HWND, s: &MenuState) -> Option<Pick> {
         };
 
         add(menu, false, Pick::Manager, "Open wallpaper frame…");
+        if s.worker_failed {
+            add(menu, false, Pick::RestartWallpapers, "Restart wallpapers");
+        }
         if let Some(v) = &s.update {
             add(menu, false, Pick::InstallUpdate, &format!("Install update ({v})…"));
         }
@@ -422,6 +460,7 @@ mod tests {
             Pick::StartWithWindows,
             Pick::Exit,
             Pick::InstallUpdate,
+            Pick::RestartWallpapers,
             Pick::Library(0),
             Pick::Library(29),
         ];

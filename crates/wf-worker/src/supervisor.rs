@@ -102,6 +102,7 @@ struct Replay {
     settings: Option<Command>,
     wallpapers: BTreeMap<String, Command>,
     properties: BTreeMap<String, Command>,
+    playback: BTreeMap<String, Command>,
     paused: bool,
 }
 
@@ -116,6 +117,9 @@ impl Replay {
             Command::SetProperties { monitor, .. } => {
                 _ = self.properties.insert(monitor.clone(), cmd.clone())
             }
+            Command::SetPlayback { monitor, .. } => {
+                _ = self.playback.insert(monitor.clone(), cmd.clone())
+            }
             Command::Pause => self.paused = true,
             Command::Resume => self.paused = false,
             Command::Ping { .. } | Command::Shutdown => return false,
@@ -129,6 +133,7 @@ impl Replay {
             .iter()
             .chain(self.wallpapers.values())
             .chain(self.properties.values())
+            .chain(self.playback.values())
             .chain(pause)
     }
 }
@@ -831,5 +836,29 @@ mod tests {
         assert_eq!(got, vec![wp("a", "2"), wp("b", "3"), Command::Pause]);
         r.record(&Command::Resume);
         assert_eq!(r.commands().count(), 2);
+    }
+
+    #[test]
+    fn replay_keeps_latest_playback_per_monitor_after_wallpapers() {
+        let mut r = Replay::default();
+        let pb = |m: &str, paused: bool| Command::SetPlayback {
+            monitor: m.into(),
+            paused,
+            muted: false,
+        };
+        let settings = Command::ApplySettings {
+            settings: serde_json::json!({}),
+        };
+        assert!(r.record(&pb("a", true)));
+        assert!(r.record(&pb("b", true)));
+        assert!(r.record(&pb("a", false)));
+        assert!(r.record(&settings));
+        let wp = Command::SetWallpaper {
+            monitor: "a".into(),
+            wallpaper: None,
+        };
+        assert!(r.record(&wp));
+        let got: Vec<_> = r.commands().cloned().collect();
+        assert_eq!(got, vec![settings, wp, pb("a", false), pb("b", true)]);
     }
 }
