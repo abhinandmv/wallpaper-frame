@@ -58,7 +58,7 @@ fn every_request() -> Vec<Request> {
         Request::SetFavourite { id: "wf-1".into(), on: true },
         Request::DeleteItem { id: "wf-1".into() },
         Request::SetProperty { id: "wf-1".into(), key: "rain".into(), value: json!(0.5) },
-        Request::SetProperty { id: "wf-1".into(), key: "tint".into(), value: json!("#2d8cff") },
+        Request::SetProperty { id: "wf-1".into(), key: "tint".into(), value: json!("#40c0a0") },
         Request::ResetProperties { id: "wf-1".into() },
         Request::SaveSettings { settings },
         Request::SetPaused { paused: true },
@@ -298,27 +298,27 @@ fn palettes_keep_text_readable_for_any_accent_in_both_modes() {
 
 #[test]
 fn hex_colours_round_trip() {
-    for c in [Rgb(0, 0, 0), Rgb(255, 255, 255), Rgb(0x2d, 0x8c, 0xff), Rgb(1, 2, 3)] {
+    for c in [Rgb(0, 0, 0), Rgb(255, 255, 255), Rgb(0x6e, 0x1f, 0xb4), Rgb(1, 2, 3)] {
         assert_eq!(Rgb::from_hex(&c.hex()), Some(c));
     }
     assert_eq!(Rgb::from_hex("#FFF"), None);
     assert_eq!(Rgb::from_hex("12345g"), None);
     // Wallpaper Engine colour strings ↔ hex (shared with web wallpapers).
-    assert_eq!(wf_web::color_to_hex("1 0.5 0").as_deref(), Some("#ff8000"));
-    assert_eq!(wf_web::color_to_hex("0, 0, 0").as_deref(), Some("#000000"));
-    assert_eq!(wf_web::hex_to_color("#2d8cff").as_deref(), Some("0.17647 0.54902 1.00000"));
-    assert_eq!(wf_web::color_to_hex(&wf_web::hex_to_color("#2d8cff").unwrap()).as_deref(), Some("#2d8cff"));
+    assert_eq!(wf_web::color_to_hex("0.2 0.6 0.4").as_deref(), Some("#339966"));
+    assert_eq!(wf_web::color_to_hex("1,1,1").as_deref(), Some("#ffffff"));
+    assert_eq!(wf_web::hex_to_color("#40c0a0").as_deref(), Some("0.25098 0.75294 0.62745"));
+    assert_eq!(wf_web::color_to_hex(&wf_web::hex_to_color("#6e1fb4").unwrap()).as_deref(), Some("#6e1fb4"));
 }
 
 #[test]
 fn properties_become_editor_rows_with_plain_labels() {
     let m = Manifest::parse(
         r##"{"title":"P","type":"web","file":"index.html","general":{"properties":{
-            "head":{"type":"text","text":"<h4><br>Audio Visualizer</h4>","order":0},
-            "bars":{"type":"bool","text":"<b>Show</b>  bars","value":true,"order":1},
+            "head":{"type":"text","text":"<h3>Night<br/>Sky</h3>","order":0},
+            "bars":{"type":"bool","text":"<u>Twinkle</u>   stars","value":true,"order":1},
             "rain":{"type":"slider","text":"Rain","value":"0.25","min":0,"max":1,"order":2},
             "count":{"type":"slider","text":"Count","value":5,"min":1,"max":10,"fraction":false,"order":3},
-            "tint":{"type":"color","text":"Tint","value":"1 0.5 0","order":4},
+            "tint":{"type":"color","text":"Tint","value":"0.2 0.6 0.4","order":4},
             "mode":{"type":"combo","text":"Mode","value":"b","order":5,"options":[{"label":"<i>A</i>","value":"a"},{"label":"B","value":"b"}]},
             "name":{"type":"textinput","text":"Name","value":"hi","order":6}
         }}}"##,
@@ -326,13 +326,13 @@ fn properties_become_editor_rows_with_plain_labels() {
     .unwrap();
     let rows: Vec<Property> = m.settings.iter().map(Property::from_setting).collect();
     let by = |k: &str| rows.iter().find(|p| p.key == k).unwrap();
-    assert_eq!(by("head").label, "Audio Visualizer");
-    assert_eq!(by("bars").label, "Show bars");
+    assert_eq!(by("head").label, "Night Sky");
+    assert_eq!(by("bars").label, "Twinkle stars");
     assert_eq!(by("bars").value, json!(true));
     assert_eq!(by("rain").value, json!(0.25));
     assert_eq!((by("rain").min, by("rain").max), (Some(0.0), Some(1.0)));
     assert_eq!(by("count").step, Some(1.0));
-    assert_eq!(by("tint").value, json!("#ff8000"));
+    assert_eq!(by("tint").value, json!("#339966"));
     assert_eq!(by("mode").options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["A", "B"]);
     assert_eq!(by("name").control, "textinput");
 }
@@ -367,43 +367,73 @@ fn serves_ui_assets_with_mime_types_and_blocks_traversal() {
 }
 
 #[test]
-fn serves_thumbnails_by_id_from_previews_images_and_broken_videos() {
-    let s = Scratch::new("thumbs");
-    let cache = s.0.join("cache");
-    let gif = s.put("p/preview.gif", b"GIF89a-tiny");
-    let pic = s.put("pic.bmp", &bmp(1200, 600));
-    let bad = s.put("bad.mp4", b"not-a-valid-mp4");
-    let mut map = HashMap::new();
-    map.insert("g".to_string(), ThumbSource::Passthrough(gif.clone()));
-    map.insert("i".to_string(), ThumbSource::Image(pic.clone()));
-    map.insert("v".to_string(), ThumbSource::Video(bad));
-    let base = "https://manager.wallpaper-frame.localhost/thumb";
+fn thumbnail_route_passes_gifs_shrinks_images_and_refuses_unreadable_files() {
+    let dir = Scratch::new("thumbroute");
+    let cache = dir.0.join("thumb-cache");
+    let anim_bytes = b"GIF87a\x02\x00\x02\x00stub".to_vec();
+    let anim = dir.put("lagoon/anim.gif", &anim_bytes);
+    let still = dir.put("lagoon/still.bmp", &bmp(900, 1500));
+    let junk_video = dir.put("lagoon/surf.webm", &[0x1a_u8; 777]);
+    let junk_image = dir.put("lagoon/broken.png", b"\x89PNG but cut short");
+    let sources = HashMap::from([
+        ("anim".to_string(), ThumbSource::Passthrough(anim)),
+        ("still".to_string(), ThumbSource::Image(still)),
+        ("surf".to_string(), ThumbSource::Video(junk_video)),
+        ("broken".to_string(), ThumbSource::Image(junk_image)),
+        ("gone".to_string(), ThumbSource::Video(dir.0.join("lagoon/missing.mkv"))),
+    ]);
+    let get = |id: &str| serve(&format!("https://manager.wallpaper-frame.localhost/thumb/{id}"), &sources, &cache);
 
-    let r = serve(&format!("{base}/g"), &map, &cache);
-    assert_eq!((r.status, r.header("Content-Type")), (200, Some("image/gif")));
-    assert_eq!(r.body, b"GIF89a-tiny");
+    let gif = get("anim");
+    assert_eq!(gif.status, 200);
+    assert_eq!(gif.header("Content-Type"), Some("image/gif"));
+    assert_eq!(gif.body, anim_bytes);
 
-    let r = serve(&format!("{base}/i"), &map, &cache);
-    assert_eq!((r.status, r.header("Content-Type")), (200, Some("image/jpeg")));
-    assert!(r.body.starts_with(&[0xff, 0xd8, 0xff]));
-    assert!(r.body.len() < bmp(1200, 600).len() / 10, "thumbnail should be much smaller");
-    // Cached under its key; a second request is served from the cache.
-    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
-    assert_eq!(serve(&format!("{base}/i"), &map, &cache).body, r.body);
+    let jpeg = get("still");
+    assert_eq!(jpeg.status, 200);
+    assert_eq!(jpeg.header("Content-Type"), Some("image/jpeg"));
+    assert_eq!(&jpeg.body[..2], &[0xff, 0xd8]);
+    assert!(jpeg.body.len() * 10 < bmp(900, 1500).len(), "a thumbnail is far smaller than its source");
+    let cached: Vec<_> = std::fs::read_dir(&cache).unwrap().collect();
+    assert_eq!(cached.len(), 1, "one cache file per made thumbnail");
+    assert_eq!(get("still").body, jpeg.body, "second request comes from the cache");
 
-    // A corrupt video gives 404, never raw bytes.
-    assert_eq!(serve(&format!("{base}/v"), &map, &cache).status, 404);
+    // Files that cannot be decoded (or are gone) answer 404 and never leak their bytes.
+    for id in ["surf", "broken", "gone"] {
+        let r = get(id);
+        assert_eq!(r.status, 404, "{id}");
+        assert_eq!(r.body, b"not found", "{id}");
+    }
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1, "failures leave nothing cached");
+}
 
-    // Source choice: preview first; loose images and videos use their own file.
+#[test]
+fn thumbnail_source_prefers_the_preview_then_media_entries() {
+    let dir = Scratch::new("thumbsource");
+    let small_gif = dir.put("dunes/preview.gif", b"GIF89a..");
+    let cover = dir.put("dunes/cover.webp", b"RIFF....WEBP");
     let info = |preview: Option<&Path>, entry: &str| WallpaperInfo {
         preview: preview.map(|p| p.to_string_lossy().into_owned()),
         entry: Some(entry.into()),
         ..WallpaperInfo::default()
     };
-    assert_eq!(source_for(&info(Some(&gif), r"C:\x\scene.json")), Some(ThumbSource::Passthrough(gif)));
-    assert_eq!(source_for(&info(None, r"C:\x\clip.MP4")), Some(ThumbSource::Video(r"C:\x\clip.MP4".into())));
-    assert_eq!(source_for(&info(None, r"C:\x\scene.json")), None);
-    assert_eq!(source_for(&info(Some(&pic), r"C:\x\a.exe")), Some(ThumbSource::Image(pic)));
+    assert_eq!(
+        source_for(&info(Some(&small_gif), r"D:\dunes\scene.pkg")),
+        Some(ThumbSource::Passthrough(small_gif))
+    );
+    assert_eq!(
+        source_for(&info(Some(&cover), r"D:\dunes\index.html")),
+        Some(ThumbSource::Image(cover))
+    );
+    assert_eq!(
+        source_for(&info(None, r"D:\dunes\loop.Mov")),
+        Some(ThumbSource::Video(r"D:\dunes\loop.Mov".into()))
+    );
+    assert_eq!(
+        source_for(&info(None, r"D:\dunes\poster.JPEG")),
+        Some(ThumbSource::Image(r"D:\dunes\poster.JPEG".into()))
+    );
+    assert_eq!(source_for(&info(None, r"D:\dunes\index.html")), None);
 }
 
 #[test]

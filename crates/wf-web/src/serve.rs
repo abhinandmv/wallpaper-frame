@@ -309,7 +309,10 @@ mod tests {
 
     #[test]
     fn decodes_escapes_and_keeps_broken_ones() {
-        assert_eq!(percent_decode("/my%20file%20name.js"), "/my file name.js");
+        assert_eq!(
+            percent_decode("/night%20sky/stars%201.png"),
+            "/night sky/stars 1.png"
+        );
         assert_eq!(percent_decode("caf%C3%A9"), "café");
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(percent_decode("%zz%4"), "%zz%4");
@@ -390,7 +393,7 @@ mod tests {
             ("mod.mjs", "text/javascript; charset=utf-8"),
             ("style.css", "text/css; charset=utf-8"),
             ("project.json", "application/json; charset=utf-8"),
-            ("shader.wasm", "application/wasm"),
+            ("engine/core.wasm", "application/wasm"),
             ("a.png", "image/png"),
             ("a.JPG", "image/jpeg"),
             ("a.jpeg", "image/jpeg"),
@@ -417,7 +420,7 @@ mod tests {
     #[test]
     fn parses_byte_ranges() {
         use RangeAnswer::*;
-        assert_eq!(parse_range("bytes=4-9", 20), Part { start: 4, end: 9 });
+        assert_eq!(parse_range("bytes=7-12", 20), Part { start: 7, end: 12 });
         assert_eq!(parse_range("bytes=0-0", 20), Part { start: 0, end: 0 });
         assert_eq!(parse_range("bytes=15-", 20), Part { start: 15, end: 19 });
         assert_eq!(parse_range("bytes=10-999", 20), Part { start: 10, end: 19 });
@@ -463,7 +466,7 @@ mod tests {
         let root = temp_root("serve");
         std::fs::write(
             root.join("media").join("clip one.mp4"),
-            b"0123456789abcdefghij",
+            b"ABCDEFGHIJKLMNOPQRSTUVWX",
         )
         .unwrap();
         std::fs::write(root.join("index.html"), b"<p>hi</p>").unwrap();
@@ -479,22 +482,22 @@ mod tests {
         );
         assert_eq!(whole.header("Content-Length"), Some("9"));
 
-        let part = respond(&root, "/media/clip%20one.mp4", Some("bytes=4-9"));
+        let part = respond(&root, "/media/clip%20one.mp4", Some("bytes=6-11"));
         assert_eq!(part.status, 206);
-        assert_eq!(part.body, b"456789");
-        assert_eq!(part.header("Content-Range"), Some("bytes 4-9/20"));
+        assert_eq!(part.body, b"GHIJKL");
+        assert_eq!(part.header("Content-Range"), Some("bytes 6-11/24"));
         assert_eq!(part.header("Content-Type"), Some("video/mp4"));
 
         let tail = respond(&root, "/media/clip%20one.mp4", Some("bytes=-3"));
-        assert_eq!((tail.status, tail.body.as_slice()), (206, &b"hij"[..]));
-        assert_eq!(tail.header("Content-Range"), Some("bytes 17-19/20"));
+        assert_eq!((tail.status, tail.body.as_slice()), (206, &b"VWX"[..]));
+        assert_eq!(tail.header("Content-Range"), Some("bytes 21-23/24"));
 
-        let open = respond(&root, "/media/clip%20one.mp4", Some("bytes=18-"));
-        assert_eq!(open.body, b"ij");
+        let open = respond(&root, "/media/clip%20one.mp4", Some("bytes=22-"));
+        assert_eq!(open.body, b"WX");
 
-        let past = respond(&root, "/media/clip%20one.mp4", Some("bytes=20-"));
+        let past = respond(&root, "/media/clip%20one.mp4", Some("bytes=24-"));
         assert_eq!(past.status, 416);
-        assert_eq!(past.header("Content-Range"), Some("bytes */20"));
+        assert_eq!(past.header("Content-Range"), Some("bytes */24"));
         assert!(past.body.is_empty());
 
         assert_eq!(respond(&root, "/../outside.txt", None).status, 403);

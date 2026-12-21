@@ -4,7 +4,10 @@
 use serde_json::{Map, Value, json};
 
 const BRIDGE: &str = include_str!("bridge.js");
-const ENTRY: &str = "window.__wallpaperFrame&&window.__wallpaperFrame";
+/// Every host message goes through one page function: `__wfHost("event", argument)`.
+fn host_call(event: &str, argument: &str) -> String {
+    format!("typeof __wfHost==='function'&&__wfHost(\"{event}\",{argument});")
+}
 
 /// Serializes `value` as a JavaScript literal that is safe anywhere, even inside an inline
 /// `<script>` (`</` is split) and in pre-ES2019 engines (U+2028/U+2029 are escaped).
@@ -27,20 +30,17 @@ pub fn preload_script(fps: u32, properties: &Map<String, Value>) -> String {
 
 /// Delivers changed user properties (`{ key: { value } }`) to `applyUserProperties`.
 pub fn user_properties_call(changes: &Map<String, Value>) -> String {
-    format!(
-        "{ENTRY}.userProperties({});",
-        js_literal(&Value::Object(changes.clone()))
-    )
+    host_call("props", &js_literal(&Value::Object(changes.clone())))
 }
 
 /// Changes the frame cap (`0` = uncapped) and tells the page through `applyGeneralProperties`.
 pub fn fps_call(fps: u32) -> String {
-    format!("{ENTRY}.frameCap({fps});{ENTRY}.generalProperties({{\"fps\":{fps}}});")
+    host_call("fps", &fps.to_string()) + &host_call("general", &format!("{{\"fps\":{fps}}}"))
 }
 
 /// Freezes (`true`) or thaws the page: animation frames, playing media, CSS animations.
 pub fn pause_call(paused: bool) -> String {
-    format!("{ENTRY}.pause({paused});")
+    host_call("pause", &paused.to_string())
 }
 
 /// Hands one audio frame to every `wallpaperRegisterAudioListener` callback.
@@ -60,7 +60,7 @@ pub fn audio_call(samples: &[f32]) -> String {
         list.push_str(&format!("{s}"));
     }
     list.push(']');
-    format!("{ENTRY}.audio({list});")
+    host_call("audio", &list)
 }
 
 /// Playback state as Wallpaper Engine numbers it (`wallpaperMediaIntegration.PLAYBACK_*`).
@@ -157,25 +157,27 @@ fn finite(v: f64) -> f64 {
 /// Delivers a media event to the matching `wallpaperRegisterMedia*Listener` callbacks.
 pub fn media_call(event: &MediaEvent) -> String {
     let (kind, payload) = event.kind_and_payload();
-    format!("{ENTRY}.media(\"{kind}\",{});", js_literal(&payload))
+    host_call("media", &js_literal(&json!([kind, payload])))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Pulls the single argument list out of `...name(ARGS);` and parses it as JSON.
-    fn argument(call: &str, name: &str) -> Value {
-        let start = call.find(&format!("{name}(")).unwrap() + name.len() + 1;
-        let end = call[start..].find(");").unwrap() + start;
-        serde_json::from_str(&call[start..end].replace("<\\/", "</")).unwrap()
+    /// Splits `...__wfHost("event",ARG);` into the event name and the parsed argument.
+    fn host_args(call: &str) -> (String, Value) {
+        let open = call.find("__wfHost(\"").unwrap() + "__wfHost(\"".len();
+        let close = call[open..].find('"').unwrap() + open;
+        let arg = &call[close + 2..call.len() - 2];
+        let arg = serde_json::from_str(&arg.replace("<\\/", "</")).unwrap();
+        (call[open..close].to_string(), arg)
     }
 
     #[test]
     fn preload_defines_the_wallpaper_engine_api() {
         let mut props = Map::new();
-        props.insert("speed".into(), json!({ "value": 2 }));
-        let script = preload_script(30, &props);
+        props.insert("tide".into(), json!({ "value": "low" }));
+        let script = preload_script(45, &props);
         for needle in [
             "Object.defineProperty(window, 'wallpaperPropertyListener'",
             "applyUserProperties",
@@ -187,12 +189,14 @@ mod tests {
             "wallpaperRegisterMediaThumbnailListener",
             "wallpaperRegisterMediaPlaybackListener",
             "wallpaperRegisterMediaTimelineListener",
-            "PLAYBACK_PLAYING: 1",
+            "PLAYBACK_PAUSED: 2",
             "wallpaperRequestRandomFileForProperty",
-            "window.requestAnimationFrame =",
-            "window.cancelAnimationFrame =",
-            "const START_FPS = 30;",
-            r#"const START_PROPS = {"speed":{"value":2}};"#,
+            "window.requestAnimationFrame = function",
+            "window.cancelAnimationFrame = function",
+            "document.getAnimations()",
+            "Object.defineProperty(window, '__wfHost'",
+            "const START_FPS = 45;",
+            r#"const START_PROPS = {"tide":{"value":"low"}};"#,
         ] {
             assert!(script.contains(needle), "missing {needle}");
         }
@@ -203,7 +207,7 @@ mod tests {
 
     #[test]
     fn preload_braces_balance() {
-        let script = preload_script(60, &Map::new());
+        let script = preload_script(144, &Map::new());
         let count = |c| script.chars().filter(|&x| x == c).count();
         assert_eq!(count('{'), count('}'));
         assert_eq!(count('('), count(')'));
@@ -214,101 +218,99 @@ mod tests {
     fn escapes_hostile_strings() {
         let mut props = Map::new();
         props.insert(
-            "note".into(),
-            json!({ "value": "say \"hi\"\nthen </script><script>alert(1)</script>\u{2028}" }),
+            "motd".into(),
+            json!({ "value": "it's \"fine\"\r\n<!-- </SCRIPT></script><img onerror=x> \u{2029}" }),
         );
         let call = user_properties_call(&props);
-        assert!(
-            call.starts_with("window.__wallpaperFrame&&window.__wallpaperFrame.userProperties({")
-        );
+        assert!(call.starts_with("typeof __wfHost==='function'&&__wfHost(\"props\",{"));
         assert!(call.ends_with("});"));
         assert!(!call.contains("</script"));
+        assert!(!call.contains("</SCRIPT"));
         assert!(!call.contains('\n'));
-        assert!(!call.contains('\u{2028}'));
-        assert!(call.contains(r#"say \"hi\"\nthen <\/script>"#));
+        assert!(!call.contains('\u{2029}'));
+        assert!(call.contains(r#"it's \"fine\"\r\n<!-- <\/SCRIPT><\/script>"#));
         assert_eq!(
-            argument(&call, "userProperties"),
-            Value::Object(props.clone())
+            host_args(&call),
+            ("props".into(), Value::Object(props.clone()))
         );
 
-        let preload = preload_script(0, &props);
-        assert!(!preload.contains("</script"));
+        assert!(!preload_script(0, &props).contains("</script"));
     }
 
     #[test]
     fn builds_audio_frames() {
-        let mut samples = [0.25f32; 128];
-        samples[1] = f32::NAN;
-        samples[2] = 0.123_456;
+        let mut samples = [0.5f32; 128];
+        samples[0] = f32::INFINITY;
+        samples[3] = 0.987_654;
         let call = audio_call(&samples);
-        assert!(call.starts_with(
-            "window.__wallpaperFrame&&window.__wallpaperFrame.audio([0.25,0,0.1235,0.25,"
-        ));
-        let parsed = argument(&call, "audio");
-        assert_eq!(parsed.as_array().unwrap().len(), 128);
-        assert_eq!(
-            audio_call(&[]),
-            "window.__wallpaperFrame&&window.__wallpaperFrame.audio([]);"
+        assert!(
+            call.contains(r#"__wfHost("audio",[0,0.5,0.5,0.9877,0.5,"#),
+            "{call}"
         );
+        let (event, list) = host_args(&call);
+        assert_eq!(event, "audio");
+        assert_eq!(list.as_array().unwrap().len(), 128);
+        assert_eq!(host_args(&audio_call(&[])), ("audio".into(), json!([])));
     }
 
     #[test]
     fn builds_media_events() {
         let call = media_call(&MediaEvent::Playback {
-            state: Playback::Playing,
+            state: Playback::Paused,
         });
-        assert!(
-            call.contains(r#".media("playback",{"state":1});"#),
-            "{call}"
+        assert_eq!(
+            host_args(&call),
+            ("media".into(), json!(["playback", { "state": 2 }]))
         );
 
         let call = media_call(&MediaEvent::Timeline {
-            position: 12.5,
-            duration: f64::NAN,
+            position: -4.0,
+            duration: 181.25,
         });
-        let payload = &call[call.find(',').unwrap() + 1..call.len() - 2];
         assert_eq!(
-            serde_json::from_str::<Value>(payload).unwrap(),
-            json!({ "position": 12.5, "duration": 0.0 })
+            host_args(&call).1,
+            json!(["timeline", { "position": 0.0, "duration": 181.25 }])
         );
 
-        let call = media_call(&MediaEvent::Properties {
-            title: "Song \"A\"".into(),
-            artist: "B".into(),
+        let (_, args) = host_args(&media_call(&MediaEvent::Properties {
+            title: "Low \"Tide\"".into(),
+            artist: "The Gulls".into(),
             sub_title: String::new(),
-            album_title: "C".into(),
+            album_title: "Shoreline".into(),
             album_artist: String::new(),
-            genres: String::new(),
+            genres: "ambient".into(),
             content_type: "music".into(),
-        });
-        assert!(call.contains(r#".media("properties",{"#));
-        assert!(call.contains(r#""title":"Song \"A\"""#));
-        assert!(call.contains(r#""albumTitle":"C""#));
+        }));
+        assert_eq!(args[0], "properties");
+        assert_eq!(args[1]["title"], "Low \"Tide\"");
+        assert_eq!(args[1]["albumTitle"], "Shoreline");
+        assert_eq!(args[1]["subTitle"], "");
 
-        assert!(
-            media_call(&MediaEvent::Status { enabled: true })
-                .contains(r#"("status",{"enabled":true})"#)
+        assert_eq!(
+            host_args(&media_call(&MediaEvent::Status { enabled: false })).1,
+            json!(["status", { "enabled": false }])
         );
-        let thumb = media_call(&MediaEvent::Thumbnail {
-            thumbnail: "data:image/png;base64,AAAA".into(),
-            primary_color: "#112233".into(),
+        let (_, thumb) = host_args(&media_call(&MediaEvent::Thumbnail {
+            thumbnail: "data:image/jpeg;base64,QUJD".into(),
+            primary_color: "#7a4410".into(),
             secondary_color: String::new(),
             tertiary_color: String::new(),
-            text_color: "#ffffff".into(),
-            high_contrast_color: String::new(),
-        });
-        assert!(thumb.contains(r##""primaryColor":"#112233""##));
+            text_color: "#f0f0f0".into(),
+            high_contrast_color: "#000000".into(),
+        }));
+        assert_eq!(thumb[1]["primaryColor"], "#7a4410");
+        assert_eq!(thumb[1]["highContrastColor"], "#000000");
     }
 
     #[test]
     fn builds_pause_and_fps_calls() {
         assert_eq!(
-            pause_call(true),
-            "window.__wallpaperFrame&&window.__wallpaperFrame.pause(true);"
+            pause_call(false),
+            "typeof __wfHost==='function'&&__wfHost(\"pause\",false);"
         );
-        assert!(pause_call(false).ends_with(".pause(false);"));
-        let fps = fps_call(24);
-        assert!(fps.contains(".frameCap(24);"));
-        assert!(fps.contains(r#".generalProperties({"fps":24});"#));
+        assert!(pause_call(true).ends_with(r#"("pause",true);"#));
+        let fps = fps_call(48);
+        assert!(fps.contains(r#"__wfHost("fps",48);"#));
+        assert!(fps.contains(r#"__wfHost("general",{"fps":48});"#));
     }
 }

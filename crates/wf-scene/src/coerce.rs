@@ -44,14 +44,28 @@ pub fn integer(v: &Value) -> Option<i64> {
 
 /// A truth value from a bool, a number (non-zero) or a string (`true`/`1`/`yes`...).
 pub fn flag(v: &Value) -> Option<bool> {
+    // Word spellings first; anything else must read as a number to count.
+    const WORDS: [(&str, bool); 7] = [
+        ("", false),
+        ("on", true),
+        ("off", false),
+        ("yes", true),
+        ("no", false),
+        ("true", true),
+        ("false", false),
+    ];
+    let nonzero = |x: f64| x.abs() > 0.0;
     match unwrap(v) {
         Value::Bool(b) => Some(*b),
-        Value::Number(n) => n.as_f64().map(|f| f != 0.0),
-        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
-            "true" | "yes" | "on" => Some(true),
-            "false" | "no" | "off" | "" => Some(false),
-            other => other.parse::<f64>().ok().map(|f| f != 0.0),
-        },
+        Value::Number(n) => n.as_f64().map(nonzero),
+        Value::String(s) => {
+            let word = s.trim();
+            WORDS
+                .iter()
+                .find(|(w, _)| w.eq_ignore_ascii_case(word))
+                .map(|&(_, on)| on)
+                .or_else(|| word.parse().ok().map(nonzero))
+        }
         _ => None,
     }
 }
@@ -185,7 +199,15 @@ mod tests {
         assert!(texts(&Value::Null).is_empty());
         assert_eq!(flag(&json!("false")), Some(false));
         assert_eq!(flag(&json!("0")), Some(false));
-        assert_eq!(vector(&json!([1, 2]), [0.0, 0.0, 9.0]), Some([1.0, 2.0, 9.0]));
+        assert_eq!(flag(&json!(" Yes ")), Some(true));
+        assert_eq!(flag(&json!("OFF")), Some(false));
+        assert_eq!(flag(&json!("-0.25")), Some(true));
+        assert_eq!(flag(&json!("maybe")), None);
+        assert_eq!(flag(&json!(0.0)), Some(false));
+        assert_eq!(
+            vector(&json!([1, 2]), [0.0, 0.0, 9.0]),
+            Some([1.0, 2.0, 9.0])
+        );
         assert_eq!(vector(&json!(3), [0.0; 3]), Some([3.0; 3]));
         assert_eq!(vector(&json!("1,2,3"), [0.0; 3]), Some([1.0, 2.0, 3.0]));
         assert_eq!(vector::<3>(&json!("abc"), [0.0; 3]), None);
