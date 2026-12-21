@@ -1,0 +1,18 @@
+[package]
+name = "wf-release"
+description = "Release packaging: portable zip, SHA256SUMS, Ed25519 signature, verification, notes. Never publishes."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "wf-release"
+path = "src/main.rs"
+
+[dependencies]
+miniz_oxide = "0.8"
+wf-update = { path = "../wf-update" }
+
+[dev-dependencies]
+wf-import = { path = "../wf-import" }

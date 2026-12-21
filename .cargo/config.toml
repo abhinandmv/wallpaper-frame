@@ -1,0 +1,2 @@
+[alias]
+release-pack = "run -p wf-release --"
