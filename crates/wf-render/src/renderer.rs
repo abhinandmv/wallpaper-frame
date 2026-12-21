@@ -234,10 +234,8 @@ struct ParticleRun {
     strips: bool,
     /// Sprite-sheet grid (columns, rows).
     sheet: [f32; 2],
-    /// Screen-space bend strength for refracting particles (0 = normal sprites).
-    refract: f32,
-    /// `g_WfTexFormat`: (two-channel, one-channel) texture flags.
-    tex_format: [f32; 2],
+    /// `g_WfTexFormat`: (two-channel, one-channel) texture flags, two-channel refraction normal map.
+    tex_format: [f32; 3],
     instances: Vec<ParticleInstance>,
     buffer: Option<(ID3D11Buffer, usize)>,
     strip_verts: Vec<Vertex>,
@@ -1232,7 +1230,8 @@ impl SceneRenderer {
         let dirs = self.include_dirs();
         let mut blend = Blend::Additive;
         let mut tex = None;
-        let mut refract: Option<(Option<String>, f32)> = None;
+        let mut refract: Option<Option<String>> = None;
+        let mut constants = Vec::new();
         if let Some(path) = material
             && let Ok((_, m)) = self.material(&[], path)
             && let Some(mp) = m.passes.first()
@@ -1245,8 +1244,9 @@ impl SceneRenderer {
                 tex = self.texture(&[], name);
             }
             if !strips && mp.combos.get("REFRACT").is_some_and(|v| *v != 0) {
-                let amount = mp.constants.iter().find(|(k, _)| k.contains("refract")).and_then(|(_, p)| p.f32(&self.user)).unwrap_or(0.05);
-                refract = Some((mp.textures.get(1).cloned().flatten(), amount));
+                refract = Some(mp.textures.get(1).cloned().flatten());
+                // g_RefractAmount picks its value from these by uniform name or material label
+                constants = mp.constants.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             }
         }
         let (key, vs, combos): (&str, &str, BTreeMap<String, i64>) = match (strips, refract.is_some()) {
@@ -1263,16 +1263,17 @@ impl SceneRenderer {
             Some([(t.texture_size.0 as f32 / f.size[0].max(1.0)).round().max(1.0), (t.texture_size.1 as f32 / f.size[1].max(1.0)).round().max(1.0)])
         });
         let fmt = tex.as_ref().map_or(0, |t| t.format_id);
-        let tex_format = [f32::from(u8::from(fmt == 8)), f32::from(u8::from(fmt == 9))];
+        let mut tex_format = [f32::from(u8::from(fmt == 8)), f32::from(u8::from(fmt == 9)), 0.0];
         pass.textures[0] = tex.map(TexRef::Asset).or_else(|| GpuTexture::from_rgba(&self.device, 1, 1, &[255; 4]).ok().map(|t| TexRef::Asset(Rc::new(t))));
-        let mut refract_amount = 0.0;
-        if let Some((normal, amount)) = refract {
-            pass.textures[1] = normal.and_then(|n| self.tex_ref(&[], &n));
+        if let Some(normal) = refract {
+            let normal = normal.and_then(|n| self.texture(&[], &n));
+            tex_format[2] = f32::from(u8::from(normal.as_ref().is_some_and(|t| t.format_id == 8)));
+            // without a normal map nothing bends: a zero mask (red) in the four-channel layout
+            pass.textures[1] = normal.or_else(|| GpuTexture::from_rgba(&self.device, 1, 1, &[0, 128, 128, 128]).ok().map(Rc::new)).map(TexRef::Asset);
             pass.textures[2] = Some(TexRef::Target("_rt_FullFrameBuffer".into()));
-            refract_amount = amount;
+            pass.constants = constants;
         }
         let run = ParticleRun {
-            refract: refract_amount,
             pass,
             strips,
             sheet: sheet.unwrap_or([1.0, 1.0]),
@@ -2298,7 +2299,6 @@ impl SceneRenderer {
                     let extra = [
                         ("g_WfSheet", vec![run.sheet[0], run.sheet[1], 0.0, 0.0]),
                         ("g_WfTexFormat", run.tex_format.to_vec()),
-                        ("g_WfRefract", vec![run.refract]),
                     ];
                     if run.strips {
                         if let Some((mesh, _, _)) = run.strip_mesh.as_ref().filter(|_| !run.strip_indices.is_empty()) {
