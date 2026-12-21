@@ -40,6 +40,10 @@ enum Done {
     /// Files copied into the wallpaper folder; `set` is the screens key to show the first on.
     Added { added: library::Added, set: Option<String> },
     Subscriptions(wf_workshop::Changes),
+    /// One Workshop item copied into the wallpaper folder (`copied` is its id when it worked).
+    CopyProgress { done: u32, total: u32, copied: Option<String> },
+    /// The copy the user asked for ended; lines like "Title: reason" for what failed.
+    Copied { copied: u32, failed: Vec<String> },
     UpdateChecked { manual: bool, result: Result<Option<wf_update::ReleaseInfo>, String> },
     UpdateDownloaded(Result<wf_update::Staged, String>),
 }
@@ -67,8 +71,10 @@ pub(super) struct Hub {
     /// Last online results, so a download request can find its picture.
     pictures: HashMap<String, Picture>,
     _watch: WatchHandle,
-    /// The user asked for this scan: tell them when it ends.
-    announce_scan: bool,
+    /// Warnings of the last scan, so the page hears about new ones only.
+    scan_warnings: usize,
+    /// A Workshop copy is running.
+    copying: bool,
     /// A newer release found by the last check, and the verified download once installed.
     update: Option<wf_update::ReleaseInfo>,
     staged: Option<wf_update::Staged>,
@@ -95,7 +101,8 @@ impl Hub {
             downloads: HashMap::new(),
             pictures: HashMap::new(),
             _watch: watch,
-            announce_scan: false,
+            scan_warnings: 0,
+            copying: false,
             update: None,
             staged: None,
             // Not right at start: let the wallpaper come up first.
@@ -236,6 +243,49 @@ impl App {
         self.library_scan = Some(library::scan_in_background(self.settings.library_dir(), wf_manager::guard::thumbs_dir()));
     }
 
+    /// Copies the installed Workshop items `ids` (and Wallpaper Engine's assets) into the
+    /// wallpaper folder on a worker thread, so they survive Wallpaper Engine being uninstalled.
+    fn copy_workshop(&mut self, ids: &[String]) -> Result<(), String> {
+        if self.hub.copying {
+            return Err("Already copying Workshop wallpapers; wait for that to finish.".into());
+        }
+        let items: Vec<(PathBuf, String, String)> = self
+            .workshop_infos
+            .iter()
+            .filter(|i| ids.contains(&i.id))
+            .map(|i| (PathBuf::from(&i.folder), i.id.clone(), i.title.clone()))
+            .collect();
+        if items.is_empty() {
+            return Err("Those Workshop wallpapers are no longer installed.".into());
+        }
+        self.hub.copying = true;
+        let total = items.len() as u32;
+        self.hub.push(Event::WorkshopCopyProgress { done: 0, total, copied: None });
+        let (folder, wake) = (self.settings.library_dir(), self.hub.wake);
+        self.hub.spawn("workshop copy", move |tx| {
+            let dirs: Vec<PathBuf> = items.iter().map(|(d, ..)| d.clone()).collect();
+            let (mut done, mut copied, mut failed) = (0, 0, Vec::new());
+            crate::archive::copy_items(&dirs, &folder, |src, result| {
+                let (_, id, title) = items.iter().find(|(d, ..)| d == src).expect("one of ours");
+                done += 1;
+                let ok = match result {
+                    Ok(_) => {
+                        copied += 1;
+                        Some(id.clone())
+                    }
+                    Err(e) => {
+                        failed.push(format!("{title} ({e})"));
+                        None
+                    }
+                };
+                let _ = tx.send(Done::CopyProgress { done, total, copied: ok });
+                wake_up(wake);
+            });
+            Done::Copied { copied, failed }
+        });
+        Ok(())
+    }
+
     /// Copies `paths` (asking with a file dialog when empty) into the wallpaper folder on a
     /// worker thread. With `set`, the first one becomes the wallpaper where the user is.
     pub(super) fn add_wallpapers(&mut self, paths: Vec<PathBuf>, set: bool) {
@@ -263,9 +313,10 @@ impl App {
         self.steam = scan.steam;
         self.library_scan = None;
         self.publish();
-        if std::mem::take(&mut self.hub.announce_scan) {
-            let found = self.infos.len() as u32;
-            self.hub.push(Event::ScanFinished { found, warnings: scan.warnings });
+        // Scans are silent; the page only hears when something new was skipped.
+        let skipped = std::mem::replace(&mut self.hub.scan_warnings, scan.warnings.len());
+        if scan.warnings.len() > skipped {
+            self.hub.push(Event::ScanFinished { found: self.infos.len() as u32, warnings: scan.warnings });
         }
     }
 
@@ -337,9 +388,6 @@ impl App {
     }
 
     fn request(&mut self, req: Request) -> Result<(), String> {
-        if matches!(req, Request::ScanLibrary) {
-            self.hub.announce_scan = true;
-        }
         let managed = self.settings.library_dir();
         let fill = self.fill();
         let effects = manage::plan(req, &mut self.settings, &self.catalog, &managed, &fill)?;
@@ -428,6 +476,7 @@ impl App {
                 });
             }
             Effect::AddWallpapers(paths) => self.add_wallpapers(paths, false),
+            Effect::CopyWorkshop(ids) => self.copy_workshop(&ids)?,
             Effect::OpenDir(dir) => {
                 std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
                 system::open(&dir.to_string_lossy())?;
@@ -547,6 +596,18 @@ impl App {
                         self.exit = true; // main installs it once our windows and lock are gone
                     }
                     Err(e) => self.notice(NoticeLevel::Error, &format!("Couldn't download the update: {e}")),
+                }
+            }
+            Done::CopyProgress { done, total, copied } => self.hub.push(Event::WorkshopCopyProgress { done, total, copied }),
+            Done::Copied { copied, failed } => {
+                self.hub.copying = false;
+                self.rescan();
+                if copied > 0 {
+                    let s = if copied == 1 { "" } else { "s" };
+                    self.notice(NoticeLevel::Info, &format!("Copied {copied} Workshop wallpaper{s} into your library."));
+                }
+                if !failed.is_empty() {
+                    self.notice(NoticeLevel::Error, &format!("Couldn't copy {}", failed.join("; ")));
                 }
             }
             Done::Subscriptions(changes) => {

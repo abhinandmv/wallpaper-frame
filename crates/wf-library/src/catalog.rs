@@ -101,7 +101,9 @@ impl Catalog {
         }
         for path in paths {
             if path.is_dir() {
-                if depth < MAX_DEPTH {
+                // Dot folders are hidden working folders (e.g. a copy still in progress).
+                let hidden = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+                if depth < MAX_DEPTH && !hidden {
                     self.visit(&path, depth + 1, seen);
                 }
             } else if let Some(item) = loose_item(&path) {
@@ -364,6 +366,16 @@ mod tests {
         s.put("proj/preview.jpg", "x");
         s.put("proj/nested/other.mp4", "x");
         assert_eq!(Catalog::scan(&[&s.0]).items.len(), 1);
+    }
+
+    #[test]
+    fn dot_folders_are_skipped() {
+        let s = Scratch::new("dot");
+        s.put("Workshop/.123.partial/rain.mp4", "x");
+        s.put("Workshop/123/project.json", r#"{"title":"Rain","file":"rain.mp4"}"#);
+        s.put("Workshop/123/rain.mp4", "x");
+        let titles: Vec<_> = Catalog::scan(&[&s.0]).items.into_iter().map(|i| i.title).collect();
+        assert_eq!(titles, ["Rain"]);
     }
 
     #[test]

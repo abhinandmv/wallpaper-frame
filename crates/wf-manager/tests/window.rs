@@ -146,6 +146,44 @@ fn manager_window_answers_the_page_and_frees_webview2_on_close() {
     assert!(res.as_str().unwrap().contains("Wallpaper Engine isn't installed"), "{res}");
     let res = probe(&m, "ui.state.steam = 'ready'; ui.page = 'library'; render(); window.__probe = 1");
     assert_eq!(res, 1);
+    // The Library has no rescan button; Wallpaper Engine's wallpapers are copied only on request.
+    let res = probe(&m, "window.__probe = document.getElementById('main').textContent");
+    assert!(!res.as_str().unwrap().contains("Rescan") && !res.as_str().unwrap().contains("not in your library"), "{res}");
+    let ws = "[['1','Rain',true,false],['2','Sun',false,false],['3','Old',false,true]].map(([id,title,copied,copy_deleted]) => ({id,title,kind:'video',size_bytes:1,tags:[],properties:[],copied,copy_deleted}))";
+    // the WebView profile is the real one: set aside a saved dismissal and put it back below
+    probe(&m, "window.__saved = localStorage.getItem('wf.copyBannerHidden'); localStorage.removeItem('wf.copyBannerHidden'); window.__probe = 1");
+    let res = probe(&m, &format!("ui.state.workshop = {ws}; render(); window.__probe = document.querySelector('[data-key=copy-banner]').textContent"));
+    assert!(res.as_str().unwrap().contains("Wallpaper Engine has 1 wallpaper not in your library"), "deleted copies aren't nagged about: {res}");
+    // × hides the banner until something new turns up
+    let res = probe(&m, "document.querySelector('[data-key=copy-banner] .close').click(); window.__probe = !!document.querySelector('[data-key=copy-banner]')");
+    assert_eq!(res, false, "dismissed");
+    let res = probe(&m, &format!("ui.state.workshop = {ws}.concat([{{id:'4',title:'New',kind:'video',size_bytes:1,tags:[],properties:[],copied:false,copy_deleted:false}}]); render(); window.__probe = document.querySelector('[data-key=copy-banner]')?.textContent ?? ''"));
+    assert!(res.as_str().unwrap().contains("2 wallpapers"), "a new uncopied wallpaper brings it back: {res}");
+    probe(&m, &format!("if (window.__saved === null) localStorage.removeItem('wf.copyBannerHidden'); else localStorage.setItem('wf.copyBannerHidden', window.__saved); ui.state.workshop = {ws}; render(); window.__probe = 1"));
+    // Choose… opens Installed filtered to what isn't copied; every installed item is listed.
+    let res = probe(&m, "[...document.querySelectorAll('[data-key=copy-banner] button')].find(b => b.textContent === 'Choose…').click(); window.__probe = [ui.page, ui.workshop.filter, [...document.querySelectorAll('.grid .card .title')].map(t => t.textContent), document.getElementById('main').textContent]");
+    assert_eq!(res[0], "workshop");
+    assert_eq!(res[1], "not");
+    assert_eq!(res[2], serde_json::json!(["Old", "Sun"]));
+    let text = res[3].as_str().unwrap();
+    assert!(text.contains("All (3)") && text.contains("Copied (1)") && text.contains("Not copied (2)") && text.contains("Copy all (1)"), "{text}");
+    let res = probe(&m, "ui.workshop.filter = 'copied'; render(); window.__probe = [...document.querySelectorAll('.grid .card')].map(c => c.textContent)");
+    assert!(res.as_array().unwrap().len() == 1 && res[0].as_str().unwrap().contains("Rain") && res[0].as_str().unwrap().contains("Copied"), "{res}");
+    // Choosing cards fills "Copy selected"; the demo refuses the copy and the page recovers.
+    let res = probe(&m, "ui.workshop.filter = 'all'; render(); document.querySelector('.card .pick input').click(); window.__probe = document.querySelector('[data-key=copy-selected]').textContent");
+    assert_eq!(res, "Copy selected (1)");
+    let res = probe(&m, "document.querySelector('[data-key=copy-selected]').click(); setTimeout(() => window.__probe = [ui.copy, document.getElementById('toasts').textContent], 300)");
+    assert!(res[0].is_null() && res[1].as_str().unwrap().contains("not available in the demo"), "{res}");
+    // Progress from the app marks cards copied as each one finishes.
+    m.push(wf_manager::Event::WorkshopCopyProgress { done: 1, total: 2, copied: Some("2".into()) });
+    let res = probe(&m, "setTimeout(() => window.__probe = [ui.state.workshop.find(i => i.id === '2').copied, document.querySelector('[data-key=copy-progress]').textContent], 100)");
+    assert_eq!(res[0], true);
+    assert!(res[1].as_str().unwrap().contains("Copying 2 of 2"), "{res}");
+    m.push(wf_manager::Event::WorkshopCopyProgress { done: 2, total: 2, copied: None });
+    let res = probe(&m, "setTimeout(() => window.__probe = [ui.copy === null, !document.querySelector('[data-key=copy-progress]')], 100)");
+    assert_eq!(res, serde_json::json!([true, true]));
+    let res = probe(&m, "ui.state.workshop = []; ui.page = 'library'; render(); window.__probe = 1");
+    assert_eq!(res, 1);
     // Each animated wallpaper has its own speed, on top of the global one.
     let res = probe(&m, &format!("wf.call({{op:'set_speed', id:'{id}', speed: 0.1}}).then(r => {{ ui.state = r.state; ui.selected = '{id}'; render(); window.__probe = [r.state.items.find(i => i.id === '{id}').speed, document.querySelector('[data-key=speed-editor]').textContent] }})"));
     assert!((res[0].as_f64().unwrap() - 0.1).abs() < 1e-6, "{res}");

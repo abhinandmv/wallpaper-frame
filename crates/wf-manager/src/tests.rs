@@ -81,6 +81,7 @@ fn every_request() -> Vec<Request> {
         Request::OnlineSearch { query: RemoteQuery { source: "nasa".into(), ..RemoteQuery::default() } },
         Request::OnlineDownload { source: "wallhaven".into(), id: "abc".into() },
         Request::CancelDownload { key: "wallhaven:abc".into() },
+        Request::WorkshopCopy { ids: vec!["123".into()] },
     ]
 }
 
@@ -178,6 +179,7 @@ fn every_response_and_event_round_trips_through_json() {
         Event::OnlineResults { page },
         Event::DownloadProgress { key: "k".into(), done: 1, total: 2 },
         Event::DownloadFinished { key: "k".into(), id: Some("wf-2".into()), error: None },
+        Event::WorkshopCopyProgress { done: 1, total: 3, copied: Some("123".into()) },
     ];
     for event in events {
         let p = Push { event };

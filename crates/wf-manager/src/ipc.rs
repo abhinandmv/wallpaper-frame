@@ -113,6 +113,12 @@ pub enum Request {
     CancelDownload {
         key: String,
     },
+    /// Copy these installed Workshop items (ids from [`State::workshop`]) into the wallpaper
+    /// folder, so they outlive Wallpaper Engine. Progress arrives as
+    /// [`Event::WorkshopCopyProgress`]; the summary as a [`Event::Notice`].
+    WorkshopCopy {
+        ids: Vec<String>,
+    },
 }
 
 /// What [`Request::PickPath`] picks.
@@ -187,6 +193,13 @@ pub enum Event {
         /// Library id of the new wallpaper, when it worked.
         id: Option<String>,
         error: Option<String>,
+    },
+    /// Sent when a Workshop copy starts (`done` 0) and after each item; `done == total` ends it.
+    WorkshopCopyProgress {
+        done: u32,
+        total: u32,
+        /// Id of the item that was just copied, when that worked.
+        copied: Option<String>,
     },
 }
 
@@ -325,6 +338,10 @@ pub struct WallpaperInfo {
     pub speed: Option<f32>,
     /// True when the item lives inside the wallpaper folder and may be deleted.
     pub deletable: bool,
+    /// Workshop items: a copy is in the wallpaper folder.
+    pub copied: bool,
+    /// Workshop items: it was copied once and the user deleted the copy ("Copy all" skips it).
+    pub copy_deleted: bool,
 }
 
 /// One user property, ready for an editor control.
@@ -389,6 +406,8 @@ impl WallpaperInfo {
                 .unwrap_or_default(),
             speed: None,
             deletable: guard::check_deletable(&own_path, managed_root).is_ok(),
+            copied: false,
+            copy_deleted: false,
         }
     }
 }

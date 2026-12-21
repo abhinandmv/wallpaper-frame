@@ -124,8 +124,8 @@ function toast(text, level) {
 const ui = {
   state: null, version: '', theme: null, page: 'library', selected: null,
   filter: { text: '', kind: 'all', sort: 'title', favs: false },
-  monitor: null, playlist: null, scan: null,
-  workshop: { query: { text: '', sort: 'trend', page: 1 }, page: null, busy: false, view: 'installed' },
+  monitor: null, playlist: null, copy: null,
+  workshop: { query: { text: '', sort: 'trend', page: 1 }, page: null, busy: false, view: 'installed', filter: 'all', chosen: new Set() },
   online: { query: { source: 'wallhaven', text: '', page: 1 }, page: null, busy: false },
   downloads: {},
 };
@@ -222,7 +222,6 @@ function pageLibrary() {
   const tools = [
     search,
     select([['title', 'Sort: Name'], ['kind', 'Sort: Type'], ['size', 'Sort: Size'], ['favourite', 'Sort: Favourites first']], ui.filter.sort, (v) => { ui.filter.sort = v; render(); }, 'Sort'),
-    h('button', { class: 'btn', onClick: () => request({ op: 'scan_library' }), disabled: ui.state.scanning }, ui.state.scanning ? 'Scanning…' : 'Rescan'),
     h('button', { class: 'btn primary', 'data-key': 'add-wallpapers', onClick: () => request({ op: 'add_wallpapers' }) }, 'Add wallpapers…'),
   ];
   const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Filter by type' },
@@ -240,14 +239,13 @@ function pageLibrary() {
     h('div', { class: 'info' }, h('div', { class: 'title', title: item.title }, item.title),
       h('div', { class: 'meta' }, h('span', { class: 'kind' }, KIND_LABEL[item.kind] || item.kind), h('span', {}, fmtBytes(item.size_bytes)))));
   });
-  const scan = ui.scan && ui.state.scanning ? h('div', { class: 'scanbar' }, h('div', { class: 'progress' }, h('i', { style: `width:${ui.scan.total ? (100 * ui.scan.done / ui.scan.total) : 5}%` }))) : null;
   const body = h('div', { class: 'body' },
     cards.length ? h('div', { class: 'grid' }, cards)
       : h('div', { class: 'empty' }, h('b', {}, ui.state.items.length ? 'Nothing matches' : 'Your library is empty'),
         ui.state.items.length ? 'Try another search or filter.' : 'Use Add wallpapers… or drop videos, pictures, GIFs, pages or .zip/.7z files here. They are copied into your wallpaper folder.'));
   const sel = byId(ui.selected);
   return [header('Library', tools), h('div', { class: 'toolbar' }, chips,
-    h('span', { class: 'muted', title: ui.state.library_folder }, `${list.length} of ${ui.state.items.length} in ${ui.state.library_folder.split(/[\\/]/).pop() || ui.state.library_folder}`)), scan,
+    h('span', { class: 'muted', title: ui.state.library_folder }, `${list.length} of ${ui.state.items.length} in ${ui.state.library_folder.split(/[\\/]/).pop() || ui.state.library_folder}`)), copyBanner(),
     h('div', { class: 'split' }, body, sel ? details(sel) : null)];
 }
 
@@ -631,22 +629,73 @@ function pageWorkshop() {
       : h('button', { class: 'btn primary', onClick: () => subscribe(r.id) }, 'Subscribe')),
     box.page ? pager(box, 'workshop') : null)];
 }
-/** Installed Workshop wallpapers: Steam keeps them up to date; they are not in the Library. */
+/** Installed Workshop wallpapers: Steam keeps them up to date; copies of them go into the Library. */
 function pageInstalled(views) {
-  const items = (ui.state.workshop || []).slice().sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true }));
+  const box = ui.workshop;
+  const all = (ui.state.workshop || []).slice().sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true }));
+  const nCopied = all.filter((i) => i.copied).length;
+  const items = all.filter((i) => box.filter === 'all' || (box.filter === 'copied') === i.copied);
+  const chosen = new Set([...box.chosen].filter((id) => all.some((i) => i.id === id)));
+  box.chosen = chosen;
+  const pick = (id, on) => { if (on) chosen.add(id); else chosen.delete(id); render(); };
   const cards = items.map((item) => h('div', { class: 'card', role: 'button', tabindex: '0', 'aria-selected': String(ui.selected === item.id), 'aria-label': item.title,
     onClick: () => { ui.selected = item.id; render(); },
     onKeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); ui.selected = item.id; render(); } } },
   thumb(item),
+  h('label', { class: 'pick', onClick: (e) => e.stopPropagation() },
+    h('input', { type: 'checkbox', checked: chosen.has(item.id), 'aria-label': `Choose ${item.title}`, onChange: (e) => pick(item.id, e.target.checked) })),
   h('div', { class: 'info' }, h('div', { class: 'title', title: item.title }, item.title),
-    h('div', { class: 'meta' }, h('span', { class: 'kind' }, KIND_LABEL[item.kind] || item.kind), h('span', {}, fmtBytes(item.size_bytes))),
+    h('div', { class: 'meta' }, h('span', { class: 'kind' }, KIND_LABEL[item.kind] || item.kind), h('span', {}, fmtBytes(item.size_bytes)),
+      item.copied ? h('span', { class: 'tag copied' }, 'Copied') : null),
     h('div', { style: 'margin-top:8px' }, h('button', { class: 'btn primary', onClick: (e) => { e.stopPropagation(); request({ op: 'set_wallpaper', id: item.id, monitor: null }); } }, 'Set as wallpaper')))));
   const sel = items.find((i) => i.id === ui.selected);
   const panel = steamPanel(true);
+  const left = uncopied();
+  const tools = all.length ? h('div', { class: 'toolbar', style: 'padding:0 0 12px' },
+    seg([['all', `All (${all.length})`], ['copied', `Copied (${nCopied})`], ['not', `Not copied (${all.length - nCopied})`]], box.filter, (v) => { box.filter = v; render(); }, 'Show'),
+    h('button', { class: 'btn ghost', disabled: !items.length, onClick: () => { items.forEach((i) => chosen.add(i.id)); render(); } }, 'Select all'),
+    h('button', { class: 'btn ghost', disabled: !chosen.size, onClick: () => { chosen.clear(); render(); } }, 'Select none'),
+    h('button', { class: 'btn', 'data-key': 'copy-selected', disabled: !chosen.size || !!ui.copy, onClick: () => { const ids = [...chosen]; chosen.clear(); copyWorkshop(ids); } }, `Copy selected (${chosen.size})`),
+    h('button', { class: 'btn primary', 'data-key': 'copy-all', disabled: !left.length || !!ui.copy, onClick: () => copyWorkshop(left.map((i) => i.id)) }, `Copy all (${left.length})`)) : null;
   const body = h('div', { class: 'body' }, panel,
-    cards.length ? h('div', { class: 'muted', style: 'margin-bottom:12px' }, `${items.length} installed from the Steam Workshop. Subscribe or unsubscribe under Browse.`) : null,
-    cards.length ? h('div', { class: 'grid' }, cards) : (panel ? null : h('div', { class: 'empty' }, h('b', {}, 'No Workshop wallpapers installed'), 'Subscribe to wallpapers under Browse; Steam downloads them here.')));
+    all.length ? h('div', { class: 'muted', style: 'margin-bottom:12px' }, `${all.length} installed from the Steam Workshop. Copy them into your library to keep them without Wallpaper Engine. Subscribe or unsubscribe under Browse.`) : null,
+    tools, copyProgress(),
+    cards.length ? h('div', { class: 'grid' }, cards)
+      : all.length ? h('div', { class: 'empty' }, h('b', {}, 'Nothing here'), box.filter === 'copied' ? 'None of these are copied yet.' : 'Every Workshop wallpaper is copied.')
+        : (panel ? null : h('div', { class: 'empty' }, h('b', {}, 'No Workshop wallpapers installed'), 'Subscribe to wallpapers under Browse; Steam downloads them here.')));
   return [header('Workshop', views), h('div', { class: 'split' }, body, sel ? details(sel) : null)];
+}
+/* copying Workshop wallpapers into the wallpaper folder */
+const uncopied = () => (ui.state.workshop || []).filter((i) => !i.copied && !i.copy_deleted);
+function copyWorkshop(ids) {
+  if (!ids.length || ui.copy) return;
+  ui.copy = { done: 0, total: ids.length }; render();
+  request({ op: 'workshop_copy', ids }).then((r) => { if (r.kind === 'error') { ui.copy = null; render(); } });
+}
+function copyProgress() {
+  return ui.copy ? h('div', { class: 'copybar', role: 'status', 'data-key': 'copy-progress' }, `Copying ${Math.min(ui.copy.done + 1, ui.copy.total)} of ${ui.copy.total}…`,
+    h('div', { class: 'progress' }, h('i', { style: `width:${ui.copy.total ? 100 * ui.copy.done / ui.copy.total : 5}%` }))) : null;
+}
+/** Ids the user waved the copy banner away for; it comes back only for new ones. */
+const BANNER_KEY = 'wf.copyBannerHidden';
+let bannerMemory = [];
+const bannerHidden = () => { try { return new Set(JSON.parse(localStorage.getItem(BANNER_KEY) || '[]')); } catch { return new Set(bannerMemory); } };
+/** Library: Wallpaper Engine wallpapers that aren't in the wallpaper folder yet. */
+function copyBanner() {
+  if (ui.copy) return h('div', { class: 'banner' }, copyProgress());
+  const left = uncopied();
+  const hidden = bannerHidden();
+  if (!left.length || left.every((i) => hidden.has(i.id))) return null;
+  const dismiss = () => {
+    bannerMemory = left.map((i) => i.id);
+    try { localStorage.setItem(BANNER_KEY, JSON.stringify(bannerMemory)); } catch { /* storage off: hidden for this session */ }
+    render();
+  };
+  return h('div', { class: 'banner', 'data-key': 'copy-banner' },
+    h('span', {}, `Wallpaper Engine has ${left.length} wallpaper${left.length === 1 ? '' : 's'} not in your library`),
+    h('button', { class: 'btn primary', onClick: () => copyWorkshop(left.map((i) => i.id)) }, 'Copy all'),
+    h('button', { class: 'btn', onClick: () => { ui.page = 'workshop'; ui.workshop.view = 'installed'; ui.workshop.filter = 'not'; render(); } }, 'Choose…'),
+    h('button', { class: 'btn icon close', title: 'Hide', 'aria-label': 'Hide this message', onClick: dismiss }, '×'));
 }
 function pageOnline() {
   const box = ui.online;
@@ -667,8 +716,14 @@ function pageOnline() {
 /* ---------------- pushes from the app ---------------- */
 bridge.on('state_changed', (e) => { ui.state = e.state; render(); });
 bridge.on('theme', (e) => applyTheme(e.theme));
-bridge.on('scan_progress', (e) => { ui.scan = e; if (ui.state) ui.state.scanning = true; render(); });
-bridge.on('scan_finished', (e) => { ui.scan = null; if (ui.state) ui.state.scanning = false; toast(`Library scanned: ${e.found} wallpapers.`); if (e.warnings.length) toast(`${e.warnings.length} items were skipped.`, 'warning'); render(); });
+// Scans run on their own and stay quiet; only skipped items are worth a word.
+bridge.on('scan_finished', (e) => { if (e.warnings.length) toast(`${e.warnings.length} items were skipped.`, 'warning'); });
+bridge.on('workshop_copy_progress', (e) => {
+  const item = e.copied && ui.state && (ui.state.workshop || []).find((i) => i.id === e.copied);
+  if (item) { item.copied = true; item.copy_deleted = false; }
+  ui.copy = e.done >= e.total ? null : { done: e.done, total: e.total };
+  render();
+});
 bridge.on('notice', (e) => toast(e.text, e.level));
 bridge.on('update_available', (e) => toast(`Update available: version ${e.version}. Install it from Settings.`));
 bridge.on('workshop_results', (e) => { ui.workshop.page = e.page; ui.workshop.busy = false; render(); });

@@ -173,7 +173,15 @@ dialog .grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap
 @keyframes rise { from { transform: translateY(8px); opacity: 0; } }
 .progress { height: 4px; background: var(--raised); border-radius: 4px; overflow: hidden; }
 .progress i { display: block; height: 100%; background: var(--accent); transition: width .2s; }
-.scanbar { padding: 0 24px 10px; }
+.banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 24px 14px; padding: 10px 14px; background: var(--accent-soft); border: 1px solid var(--border); border-radius: var(--radius); }
+.banner > span { margin-right: auto; }
+.banner .copybar { flex: 1; margin: 0; }
+.banner .close { padding: 2px 10px; font-size: 18px; line-height: 1; background: transparent; border-color: transparent; }
+.banner .close:hover { background: var(--border); }
+.copybar { display: grid; gap: 6px; margin-bottom: 12px; font-size: 13px; }
+.pick { position: absolute; top: 8px; left: 8px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; background: rgba(0, 0, 0, .45); cursor: pointer; }
+.pick input { margin: 0; width: 16px; height: 16px; cursor: pointer; }
+.tag.copied { padding: 0 8px; background: var(--accent-soft); color: var(--text); }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 @media (max-width: 980px) { .drawer { width: 300px; } .search { width: 180px; } }

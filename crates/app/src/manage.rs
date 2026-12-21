@@ -40,6 +40,8 @@ pub enum Effect {
     Cancel(String),
     /// Copy these files into the wallpaper folder; empty asks with a file dialog first.
     AddWallpapers(Vec<PathBuf>),
+    /// Copy these installed Workshop items (by id) into the wallpaper folder.
+    CopyWorkshop(Vec<String>),
     /// Open a folder in Explorer.
     OpenDir(PathBuf),
     /// Open [`store_url`] for the current Steam state.
@@ -155,6 +157,8 @@ pub fn plan(
         }
         Request::OnlineDownload { source, id } => vec![Effect::Download { source, id }],
         Request::CancelDownload { key } => vec![Effect::Cancel(key)],
+        Request::WorkshopCopy { ids } if ids.is_empty() => return Err("Choose Workshop wallpapers to copy first.".into()),
+        Request::WorkshopCopy { ids } => vec![Effect::CopyWorkshop(ids)],
         Request::Ready | Request::GetState | Request::PickPath { .. } => Vec::new(),
     })
 }
@@ -616,6 +620,9 @@ mod tests {
         assert_eq!(run(Request::CheckUpdates, &mut s, &[], m).unwrap(), [Effect::CheckUpdates]);
         assert_eq!(run(Request::InstallUpdate, &mut s, &[], m).unwrap(), [Effect::InstallUpdate]);
         assert!(run(Request::WorkshopSubscribe { id: "../x".into() }, &mut s, &[], m).is_err());
+        assert!(run(Request::WorkshopCopy { ids: Vec::new() }, &mut s, &[], m).is_err());
+        let ids = vec!["123".to_string()];
+        assert_eq!(run(Request::WorkshopCopy { ids: ids.clone() }, &mut s, &[], m).unwrap(), [Effect::CopyWorkshop(ids)]);
         assert_eq!(
             run(Request::WorkshopSubscribe { id: "123456".into() }, &mut s, &[], m).unwrap(),
             [Effect::OpenInSteam { id: "123456".into(), subscribe: true }]

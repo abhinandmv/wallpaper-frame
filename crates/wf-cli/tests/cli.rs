@@ -145,7 +145,12 @@ fn default_list_scans_only_the_wallpaper_folder() {
     let home = t.0.join("home");
     t.put("home/Pictures/holiday.png", b"x");
     t.put("home/Videos/family.mp4", b"x");
-    t.put("home/Pictures/wallpaper frame/sea.mp4", b"x");
+    // the default wallpaper folder sits next to the program
+    let walls = std::path::Path::new(BIN).parent().unwrap().join("wallpapers");
+    let sea = format!("sea{}", std::process::id());
+    std::fs::create_dir_all(&walls).unwrap();
+    std::fs::write(walls.join(format!("{sea}.mp4")), b"x").unwrap();
+    t.put("home/Pictures/wallpaper frame/old.mp4", b"x");
     t.put("chosen/dunes.png", b"x");
     let list = || {
         let o = Command::new(BIN)
@@ -159,12 +164,14 @@ fn default_list_scans_only_the_wallpaper_folder() {
         out(&o)
     };
     let listed = list();
-    assert!(listed.contains("\tsea\t") && !listed.contains("holiday") && !listed.contains("family"), "{listed}");
+    let _ = std::fs::remove_file(walls.join(format!("{sea}.mp4")));
+    assert!(listed.contains(&format!("\t{sea}\t")) && !listed.contains("holiday") && !listed.contains("family"), "{listed}");
+    assert!(!listed.contains("\told\t"), "the old Pictures default is not scanned: {listed}");
     // A folder picked in settings replaces the default.
     let chosen = t.0.join("chosen").to_string_lossy().replace('\\', "\\\\");
     t.put("appdata/wallpaper-frame/settings.json", format!(r#"{{ "library_folder": "{chosen}" }}"#));
     let listed = list();
-    assert!(listed.contains("\tdunes\t") && !listed.contains("sea"), "{listed}");
+    assert!(listed.contains("\tdunes\t") && !listed.contains(&sea), "{listed}");
 }
 
 #[test]

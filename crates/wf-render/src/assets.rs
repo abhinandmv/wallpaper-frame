@@ -19,8 +19,19 @@ fn clean(rel: &str) -> Option<String> {
     (!r.is_empty() && !r.split('/').any(|p| p == ".." ) && !r.contains(':')).then(|| r.to_owned())
 }
 
-/// The first stock assets folder that exists across the Steam libraries.
+/// Stock assets to use: Wallpaper Engine's own folder, else the private copy beside our exe
+/// (kept so scenes still render after Wallpaper Engine is uninstalled).
 pub fn find_stock_assets() -> Option<PathBuf> {
+    installed_stock_assets().or_else(|| stock_assets_copy().filter(|d| d.is_dir()))
+}
+
+/// `<folder of the running exe>\we-assets`, where the app keeps its copy of the stock assets.
+pub fn stock_assets_copy() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join("we-assets"))
+}
+
+/// The first stock assets folder that exists across the Steam libraries.
+pub fn installed_stock_assets() -> Option<PathBuf> {
     let root = wf_library::steam_root()?;
     let vdf = std::fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")).unwrap_or_default();
     let mut libs = wf_library::parse_library_folders(&vdf);

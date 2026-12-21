@@ -431,7 +431,9 @@ fn wallpaper_folder_defaults_round_trips_and_ignores_old_library_folders() {
     assert_eq!(s.speed, 1.25);
     assert_eq!(s.library_folder, None);
     assert_eq!(s.library_dir(), default_library_dir());
-    assert!(default_library_dir().ends_with(r"Pictures\wallpaper frame"));
+    let exe_dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    assert_eq!(default_library_dir(), exe_dir.join("wallpapers"), "next to the app");
+    assert!(old_default_library_dir().ends_with(r"Pictures\wallpaper frame"));
 
     let s = Settings { library_folder: Some(r"  D:\My Walls ".into()), ..Settings::default() };
     save(&s, &path).unwrap();

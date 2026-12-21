@@ -466,9 +466,18 @@ fn opt_volume_de<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error
     Ok(Option::<f64>::deserialize(d)?.map(|v| v.clamp(0.0, 100.0).round() as u8))
 }
 
-/// `%USERPROFILE%\Pictures\wallpaper frame`: where the Library lives until the user picks
-/// another folder.
+/// `<app folder>\wallpapers`: where the Library lives until the user picks another folder.
+/// It sits with the app, so the app keeps its own copies of everything it shows.
 pub fn default_library_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("wallpapers")))
+        .unwrap_or_else(old_default_library_dir)
+}
+
+/// `%USERPROFILE%\Pictures\wallpaper frame`: the default before 0.2.0, kept so the app can
+/// move an existing folder from there once.
+pub fn old_default_library_dir() -> PathBuf {
     std::env::var_os("USERPROFILE")
         .filter(|v| !v.is_empty())
         .map_or_else(std::env::temp_dir, PathBuf::from)

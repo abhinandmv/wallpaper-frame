@@ -53,10 +53,22 @@ fn scan(folder: &Path, workshop_dirs: &[PathBuf]) -> Scan {
     let _ = std::fs::create_dir_all(folder);
     let lib = Catalog::scan(&roots(folder));
     let mut ws = Catalog::scan(workshop_dirs);
-    // A wallpaper folder chosen inside Steam's folder would list items twice.
-    ws.items.retain(|w| !lib.items.iter().any(|i| i.id == w.id));
+    // A wallpaper folder chosen inside Steam's folder would list items twice. Our own copies
+    // (crate::archive) are listed in both places: the Library plays the copy, Installed
+    // marks the original as copied.
+    ws.items.retain(|w| !inside(&w.folder, folder));
     let infos = lib.items.iter().map(|i| WallpaperInfo::from_item(i, folder)).collect();
-    let workshop_infos = ws.items.iter().map(|i| WallpaperInfo::from_item(i, folder)).collect();
+    let listed = crate::archive::listed(folder);
+    let workshop_infos = ws
+        .items
+        .iter()
+        .map(|i| {
+            let mut info = WallpaperInfo::from_item(i, folder);
+            info.copied = crate::archive::copy_dir(&i.folder, folder).is_some_and(|c| c.join("project.json").is_file());
+            info.copy_deleted = !info.copied && i.folder.file_name().and_then(|n| n.to_str()).is_some_and(|n| listed.contains(n));
+            info
+        })
+        .collect();
     let mut warnings = lib.warnings;
     warnings.extend(ws.warnings);
     Scan { library: lib.items, workshop: ws.items, infos, workshop_infos, warnings, steam: wf_library::SteamStatus::Ready }
@@ -244,6 +256,38 @@ mod tests {
         let fresh = d.join("new").join("wallpaper frame");
         assert!(scan(&fresh, &[]).library.is_empty());
         assert!(fresh.is_dir());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn installed_lists_every_workshop_item_and_marks_the_copied_ones() {
+        let d = scratch("copies");
+        let folder = d.join("walls");
+        let workshop = d.join("workshop");
+        // Rain has a workshopid, so copy and original share an id; Sun is copied, then deleted.
+        for root in [&workshop, &folder.join("Workshop")] {
+            put(&root.join("123").join("project.json"), br#"{"title":"Rain","type":"video","file":"rain.mp4","workshopid":"123"}"#);
+            put(&root.join("123").join("rain.mp4"), b"x");
+        }
+        for n in ["456", "789"] {
+            put(&workshop.join(n).join("project.json"), br#"{"title":"Sun","type":"video","file":"sun.mp4"}"#);
+            put(&workshop.join(n).join("sun.mp4"), b"x");
+        }
+        put(&folder.join("Workshop").join(".copied"), b"123\n456\n");
+        let s = scan(&folder, std::slice::from_ref(&workshop));
+        assert_eq!(s.library.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Rain"]);
+        let mut flags: Vec<_> = s
+            .workshop_infos
+            .iter()
+            .map(|i| (Path::new(&i.folder).file_name().unwrap().to_string_lossy().into_owned(), i.copied, i.copy_deleted))
+            .collect();
+        flags.sort();
+        assert_eq!(flags, [("123".into(), true, false), ("456".into(), false, true), ("789".into(), false, false)]);
+        assert!(s.infos.iter().all(|i| !i.copied), "only Workshop items carry the flag");
+
+        // A wallpaper folder inside the Workshop folder doesn't list its items twice.
+        let s = scan(&workshop, std::slice::from_ref(&workshop));
+        assert_eq!((s.library.len(), s.workshop.len()), (3, 0));
         let _ = std::fs::remove_dir_all(d);
     }
 

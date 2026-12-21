@@ -7,12 +7,14 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod archive;
 mod desktop;
 mod gfx;
 mod gpu;
 mod library;
 mod live;
 mod manage;
+mod migrate;
 mod plan;
 mod playlist;
 mod quality;
@@ -66,6 +68,13 @@ fn main() {
 
     let settings_path = wf_settings::default_path();
     let mut settings = load_settings(settings_path.as_deref());
+    // the wallpaper folder moved from Pictures to the app's own folder: bring old files along
+    let library = settings.library_dir();
+    if migrate::move_old_library(&mut settings, &wf_settings::old_default_library_dir(), &library) > 0
+        && let Some(p) = settings_path.as_deref()
+    {
+        let _ = wf_settings::save(&settings, p);
+    }
     if !has_wallpaper(&settings)
         && file_arg.is_none()
         && let Some(old) = legacy_wallpaper()

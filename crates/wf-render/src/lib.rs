@@ -40,7 +40,7 @@ mod text;
 mod texture;
 mod video;
 
-pub use assets::find_stock_assets;
+pub use assets::{find_stock_assets, installed_stock_assets, stock_assets_copy};
 pub use compare::{Comparison, compare};
 pub use extend::{BoneMatrix, ParticleInstance, ParticleRequest, ParticleSimulator, PoseRequest, Poser};
 pub use gpu::create_device;

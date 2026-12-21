@@ -184,7 +184,8 @@ impl ManagerBackend for DemoBackend {
             | Request::WorkshopUnsubscribe { .. }
             | Request::OnlineSearch { .. }
             | Request::OnlineDownload { .. }
-            | Request::CancelDownload { .. } => {
+            | Request::CancelDownload { .. }
+            | Request::WorkshopCopy { .. } => {
                 return Response::error("Workshop and online sources are not available in the demo");
             }
             Request::Ready | Request::GetState | Request::PickPath { .. } => {}

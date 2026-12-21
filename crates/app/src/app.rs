@@ -190,8 +190,13 @@ impl App {
     pub fn refresh(&mut self) {
         let ids: Vec<String> = self.monitors.iter().map(|m| m.id.clone()).collect();
         let mut shown = plan::assign(&self.settings, &ids, |k| self.playlists.current(k));
+        let library = self.settings.library_dir();
         for slot in &mut shown {
-            let Some(path) = slot.clone() else { continue };
+            let Some(mut path) = slot.clone() else { continue };
+            if let Some(copy) = crate::archive::copy_of_missing(&path, &library) {
+                path = copy;
+                *slot = Some(path.clone());
+            }
             if live::live_kind(&path) == Some(What::App) && !self.failed.contains(&path) && !self.approve(&path) {
                 self.failed.insert(path.clone());
             }
