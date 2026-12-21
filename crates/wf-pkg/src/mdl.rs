@@ -587,7 +587,7 @@ mod tests {
     const PUPPET: u32 = attr::POSITION | attr::NORMAL | attr::TANGENT | attr::BONES | attr::WEIGHTS | attr::UV;
 
     fn puppet_vertex(w: &mut W, x: f32, bones: [u32; 4], weights: [f32; 4], uv: [f32; 2]) {
-        w.f(&[x, 1.0, 0.0]).f(&[0.0, 0.0, 1.0]).f(&[1.0, 0.0, 0.0, 1.0]);
+        w.f(&[x, 3.0, 0.0]).f(&[0.0, 0.0, 1.0]).f(&[1.0, 0.0, 0.0, 1.0]);
         for i in bones {
             w.u32(i);
         }
@@ -598,7 +598,7 @@ mod tests {
         let at = w.section(&format!("MDLS{version:04}"));
         w.u32(bones.len() as u32);
         for (name, parent, m) in bones {
-            w.s(name).u32(1).u32(*parent as u32).u32(64).f(m).s("{\"tm\":100.0}");
+            w.s(name).u32(1).u32(*parent as u32).u32(64).f(m).s("{\"lim\":45.5}");
         }
         if version == 2 {
             w.u8(0).u8(0).u8(rest.is_some() as u8);
@@ -613,19 +613,19 @@ mod tests {
     #[test]
     fn skinned_puppet_with_skeleton_and_mirror_clip() {
         let mut w = W::default();
-        w.s("MDLV0019").u32(PUPPET).u32(1).u32(1).s("materials/puppet.json").u32(0).f(&[0.0; 6]).u32(PUPPET);
+        w.s("MDLV0019").u32(PUPPET).u32(1).u32(1).s("materials/marionette_body.json").u32(0).f(&[0.0; 6]).u32(PUPPET);
         w.u32(3 * 80);
-        puppet_vertex(&mut w, -10.0, [0, 1, 0, 0], [0.75, 0.25, 0.0, 0.0], [0.0, 0.0]);
-        puppet_vertex(&mut w, 10.0, [1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0], [1.0, 0.0]);
-        puppet_vertex(&mut w, 0.0, [0; 4], [1.0, 0.0, 0.0, 0.0], [0.5, 1.0]);
+        puppet_vertex(&mut w, -8.0, [1, 0, 0, 0], [0.625, 0.375, 0.0, 0.0], [0.0, 0.5]);
+        puppet_vertex(&mut w, 12.0, [0, 1, 0, 0], [0.875, 0.125, 0.0, 0.0], [1.0, 0.5]);
+        puppet_vertex(&mut w, 2.0, [0; 4], [1.0, 0.0, 0.0, 0.0], [0.25, 0.75]);
         w.u32(6);
         for i in [0u16, 1, 2] {
             w.0.extend(i.to_le_bytes());
         }
-        skeleton(&mut w, 2, &[("root", -1, translate(-50.0, 0.0)), ("arm", 0, translate(-20.0, 5.0))], Some(&[translate(10.0, 0.0), translate(15.0, 5.0)]));
+        skeleton(&mut w, 2, &[("pelvis", -1, translate(-35.0, 2.0)), ("wrist", 0, translate(-7.0, 9.0))], Some(&[translate(4.0, 1.0), translate(22.0, -3.0)]));
         let at = w.section("MDLA0005");
-        w.u32(1).u32(42).u32(0).s("Idle").s("mirror").f(&[30.0]).u32(1).u32(0).u32(2);
-        for rz in [0.0f32, 0.1] {
+        w.u32(1).u32(913).u32(0).s("Sway").s("mirror").f(&[24.0]).u32(1).u32(0).u32(2);
+        for rz in [0.0f32, 0.25] {
             w.u32(0).u32(72);
             for _ in 0..2 {
                 w.f(&[rz * 10.0, 0.0, 0.0, 0.0, 0.0, rz, 1.0, 1.0, 1.0]);
@@ -639,36 +639,36 @@ mod tests {
         assert_eq!(m.version, 19);
         let mesh = &m.meshes[0];
         assert!(mesh.is_skinned());
-        assert_eq!(mesh.material(), "materials/puppet.json");
+        assert_eq!(mesh.material(), "materials/marionette_body.json");
         assert_eq!(mesh.indices, [0, 1, 2]);
-        assert_eq!(mesh.vertices[0].bones, [0, 1, 0, 0]);
-        assert_eq!(mesh.vertices[0].weights[0], 0.75);
-        assert_eq!(mesh.vertices[2].uv, [0.5, 1.0]);
-        assert_eq!(mesh.vertices[1].position, [10.0, 1.0, 0.0, 1.0]);
+        assert_eq!(mesh.vertices[0].bones, [1, 0, 0, 0]);
+        assert_eq!(mesh.vertices[1].weights[1], 0.125);
+        assert_eq!(mesh.vertices[2].uv, [0.25, 0.75]);
+        assert_eq!(mesh.vertices[1].position, [12.0, 3.0, 0.0, 1.0]);
 
         let s = m.skeleton.unwrap();
         assert_eq!(s.version, 2);
         assert_eq!(s.bones[0].parent, None);
         assert_eq!(s.bones[1].parent, Some(0));
-        assert_eq!(s.bones[1].name, "arm");
-        assert_eq!(s.bones[0].local[12], -50.0);
-        assert_eq!(s.bones[0].constraints, "{\"tm\":100.0}");
+        assert_eq!(s.bones[1].name, "wrist");
+        assert_eq!((s.bones[0].local[12], s.bones[1].local[13]), (-35.0, 9.0));
+        assert_eq!(s.bones[0].constraints, "{\"lim\":45.5}");
         let rest = s.rest_pose.unwrap();
-        assert_eq!((rest[0][12], rest[1][12]), (10.0, 15.0));
+        assert_eq!((rest[0][12], rest[1][12], rest[1][13]), (4.0, 22.0, -3.0));
 
         assert_eq!(m.animation_version, Some(5));
         let c = &m.clips[0];
-        assert_eq!((c.id, c.name.as_str(), &c.mode, c.frames), (42, "Idle", &PlayMode::Mirror, 1));
-        assert!((c.seconds() - 1.0 / 30.0).abs() < 1e-6);
+        assert_eq!((c.id, c.name.as_str(), &c.mode, c.frames), (913, "Sway", &PlayMode::Mirror, 1));
+        assert!((c.seconds() - 1.0 / 24.0).abs() < 1e-6);
         assert_eq!(c.bone_keys.len(), 2);
         assert_eq!(c.bone_keys[1].len(), 2);
-        assert_eq!(c.bone_keys[1][0].rotation[2], 0.1);
-        assert_eq!(c.bone_keys[1][0].position[0], 1.0);
+        assert_eq!(c.bone_keys[1][0].rotation[2], 0.25);
+        assert_eq!(c.bone_keys[1][0].position[0], 2.5);
     }
 
     #[test]
     fn rejects_unknown_vertex_bits_bad_magic_and_new_versions() {
-        assert!(matches!(Model::parse(b"BADMAGIC\0"), Err(AssetError::BadMagic { .. })));
+        assert!(matches!(Model::parse(b"NOTAMDL!\0"), Err(AssetError::BadMagic { .. })));
         assert!(matches!(Model::parse(b"MDLV0099\0"), Err(AssetError::UnsupportedVersion { .. })));
         let mut w = W::default();
         w.s("MDLV0019").u32(1).u32(1).u32(1).s("mat.json").u32(0).f(&[0.0; 6]).u32(0x1001).u32(0);
@@ -686,9 +686,9 @@ mod tests {
     fn legacy_v14_and_multi_mesh_v23() {
         let flags = attr::POSITION | attr::NORMAL | attr::TANGENT | attr::UV;
         let mut w = W::default();
-        w.s("MDLV0014").u32(flags).u32(2).u32(1).s("materials/primary.json").s("materials/alt.json").u32(0).u32(3 * 48);
+        w.s("MDLV0014").u32(flags).u32(2).u32(1).s("materials/hull.json").s("materials/hull_damaged.json").u32(0).u32(3 * 48);
         for i in 0..3 {
-            w.f(&[i as f32, 1.0, -2.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.5, 0.25]);
+            w.f(&[i as f32 * 1.5, -3.0, 4.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.125, 0.875]);
         }
         w.u32(6);
         for i in [0u16, 1, 2] {
@@ -698,22 +698,22 @@ mod tests {
         let m = Model::parse(&w.0).unwrap();
         assert_eq!(m.version, 14);
         let mesh = &m.meshes[0];
-        assert_eq!(mesh.materials, ["materials/primary.json", "materials/alt.json"]);
+        assert_eq!(mesh.materials, ["materials/hull.json", "materials/hull_damaged.json"]);
         assert_eq!(mesh.bounds, None);
-        assert_eq!(mesh.vertices[2].position, [2.0, 1.0, -2.0, 1.0]);
-        assert_eq!(mesh.vertices[2].normal, [0.0, 1.0, 0.0]);
-        assert_eq!(mesh.vertices[2].uv, [0.5, 0.25]);
+        assert_eq!(mesh.vertices[2].position, [3.0, -3.0, 4.0, 1.0]);
+        assert_eq!(mesh.vertices[2].normal, [0.0, 0.0, 1.0]);
+        assert_eq!(mesh.vertices[2].uv, [0.125, 0.875]);
         assert!(!mesh.is_skinned());
 
         let mut w = W::default();
         w.s("MDLV0023").u32(flags).u32(1).u32(2);
-        for mat in ["materials/head.json", "materials/phones.json"] {
-            w.s(mat).u32(0).f(&[-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).u32(flags).u32(3 * 48);
+        for mat in ["materials/lantern_glass.json", "materials/lantern_frame.json"] {
+            w.s(mat).u32(0).f(&[-2.5, 0.0, -0.5, 2.5, 4.0, 0.5]).u32(flags).u32(3 * 48);
             for _ in 0..3 {
                 w.f(&[0.0; 12]);
             }
             w.u32(6);
-            for i in [2u16, 1, 0] {
+            for i in [1u16, 2, 0] {
                 w.0.extend(i.to_le_bytes());
             }
             w.u8(0).u8(0).u32(0); // no morphs, no groups, no masks
@@ -721,9 +721,9 @@ mod tests {
         w.u8(0);
         let m = Model::parse(&w.0).unwrap();
         assert_eq!(m.meshes.len(), 2);
-        assert_eq!(m.meshes[1].material(), "materials/phones.json");
-        assert_eq!(m.meshes[0].bounds, Some(([-1.0; 3], [1.0; 3])));
-        assert_eq!(m.meshes[1].indices, [2, 1, 0]);
+        assert_eq!(m.meshes[1].material(), "materials/lantern_frame.json");
+        assert_eq!(m.meshes[0].bounds, Some(([-2.5, 0.0, -0.5], [2.5, 4.0, 0.5])));
+        assert_eq!(m.meshes[1].indices, [1, 2, 0]);
     }
 
     #[test]
@@ -771,7 +771,7 @@ mod tests {
 
     fn one_bone_puppet() -> W {
         let mut w = W::default();
-        w.s("MDLV0023").u32(PUPPET).u32(1).u32(1).s("materials/t.json").u32(0).f(&[0.0; 6]).u32(PUPPET).u32(80);
+        w.s("MDLV0023").u32(PUPPET).u32(1).u32(1).s("materials/solo.json").u32(0).f(&[0.0; 6]).u32(PUPPET).u32(80);
         puppet_vertex(&mut w, 0.0, [0; 4], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0]);
         w.u32(6);
         w.0.extend([0u8; 6]);
@@ -785,23 +785,23 @@ mod tests {
         let mut w = one_bone_puppet();
         let at = w.section("MDLA0006");
         w.u32(2);
-        for (id, name, rich, alpha) in [(1678u32, "h", true, 0.7f32), (2078, "act", false, 0.25)] {
-            w.u32(id).u32(0).s(name).s("loop").f(&[30.0]).u32(1).u32(0).u32(1);
-            w.u32(0).u32(72).f(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).f(&[5.0, 0.0, 0.0, 0.0, 0.0, 0.2, 1.0, 1.0, 1.0]);
+        for (id, name, rich, alpha) in [(5150u32, "wave", true, 0.4f32), (731, "nod", false, 0.85)] {
+            w.u32(id).u32(0).s(name).s("single").f(&[12.0]).u32(1).u32(0).u32(1);
+            w.u32(0).u32(72).f(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).f(&[3.5, 0.0, 0.0, 0.0, 0.0, 0.6, 2.0, 2.0, 2.0]);
             if rich {
-                w.u32(1).u32(0).u32(8).f(&[0.5, 0.6]); // one extra track
+                w.u32(1).u32(0).u32(8).f(&[0.15, 0.95]); // one extra track
             } else {
                 w.u32(0);
             }
             w.u8(1).u32(0).u32(8).f(&[1.0, alpha]); // bone alpha
             if rich {
-                w.u8(1).u32(1).u32(0x1234_5678).u32(0).u32(8).f(&[0.0, 1.0]);
+                w.u8(1).u32(1).u32(0x51A7_0C3E).u32(0).u32(8).f(&[0.3, 0.7]);
             } else {
                 w.u8(0);
             }
             w.f(&[0.0; 6]); // 24 reserved bytes
             if rich {
-                w.u8(1).u32(0).u32(3).u8(7).u8(8).u8(9);
+                w.u8(1).u32(0).u32(3).u8(21).u8(34).u8(55);
             } else {
                 w.u8(0);
             }
@@ -809,22 +809,22 @@ mod tests {
         }
         w.close(at);
         let at = w.section("MDLE0002");
-        w.u32(77);
+        w.u32(4242);
         w.close(at);
         w.0.extend([0u8; 16]); // trailing padding
 
         let m = Model::parse(&w.0).unwrap();
         assert_eq!(m.clips.len(), 2);
         let (a, b) = (&m.clips[0], &m.clips[1]);
-        assert_eq!(a.id, 1678);
-        assert_eq!(a.extra_tracks, [vec![0.5, 0.6]]);
-        assert_eq!(a.bone_alpha, [vec![1.0, 0.7]]);
-        assert_eq!(a.morph_tracks[0].id, 0x1234_5678);
-        assert_eq!(a.morph_tracks[0].values, [0.0, 1.0]);
-        assert_eq!(a.extra_block.as_deref(), Some(&[7u8, 8, 9][..]));
-        assert_eq!(a.bone_keys[0][1].position[0], 5.0);
-        assert_eq!(b.id, 2078);
-        assert_eq!(b.bone_alpha[0][1], 0.25);
+        assert_eq!((a.id, a.name.as_str(), &a.mode), (5150, "wave", &PlayMode::Single));
+        assert_eq!(a.extra_tracks, [vec![0.15, 0.95]]);
+        assert_eq!(a.bone_alpha, [vec![1.0, 0.4]]);
+        assert_eq!(a.morph_tracks[0].id, 0x51A7_0C3E);
+        assert_eq!(a.morph_tracks[0].values, [0.3, 0.7]);
+        assert_eq!(a.extra_block.as_deref(), Some(&[21u8, 34, 55][..]));
+        assert_eq!(a.bone_keys[0][1].position[0], 3.5);
+        assert_eq!(b.id, 731);
+        assert_eq!(b.bone_alpha[0][1], 0.85);
         assert!(b.morph_tracks.is_empty() && b.extra_block.is_none());
         assert_eq!(m.other_sections.len(), 1);
         assert_eq!(m.other_sections[0].tag, "MDLE0002");

@@ -191,15 +191,14 @@ fn colour_initializers_follow_their_ranges() {
 
     let mut h = sim(r#"{ "maxcount": 2000,
         "emitter": [{ "name": "sphererandom", "rate": 0, "instantaneous": 2000 }],
-        "initializer": [{ "name": "hsvcolorrandom", "huemin": 0.5, "huemax": 0.66, "saturationmin": 1, "valuemin": 1 }] }"#);
+        "initializer": [{ "name": "hsvcolorrandom", "huemin": 0.7, "huemax": 0.8, "saturationmin": 1, "valuemin": 1 }] }"#);
     h.step(DT);
     for i in h.instances() {
         let c = &i.color;
-        // Cyan..blue at full saturation and value: red is off, blue is full.
-        assert!(c[0] < 1e-4 && (c[2] - 1.0).abs() < 1e-4, "{c:?}");
+        // Violet..magenta-ish at full saturation and value: green is off, blue is full.
+        assert!(c[1] < 1e-4 && (c[2] - 1.0).abs() < 1e-4, "{c:?}");
     }
-    let cyan = hsv_to_rgb(0.5, 1.0, 1.0);
-    assert!(cyan[1] == 1.0 && cyan[2] == 1.0 && cyan[0] == 0.0);
+    assert_eq!(hsv_to_rgb(0.75, 1.0, 1.0), [0.5, 0.0, 1.0]);
 }
 
 #[test]
@@ -207,13 +206,14 @@ fn size_random_exponent_skews_towards_minimum() {
     let mk = |exp: f32| {
         let mut s = sim(&format!(
             r#"{{ "maxcount": 5000, "emitter": [{{ "name": "sphererandom", "rate": 0, "instantaneous": 5000 }}],
-                "initializer": [{{ "name": "sizerandom", "min": 50, "max": 450, "exponent": {exp} }}] }}"#
+                "initializer": [{{ "name": "sizerandom", "min": 20, "max": 620, "exponent": {exp} }}] }}"#
         ));
         s.step(DT);
         s.instances().iter().map(|i| i.size).sum::<f32>() / 5000.0
     };
-    assert!((mk(1.0) - 250.0).abs() < 10.0);
-    assert!((mk(5.0) - 116.7).abs() < 10.0);
+    // E[min + (max - min) u^exp] = min + (max - min) / (exp + 1)
+    assert!((mk(1.0) - 320.0).abs() < 10.0);
+    assert!((mk(3.0) - 170.0).abs() < 10.0);
 }
 
 #[test]
@@ -329,10 +329,10 @@ fn max_count_caps_live_particles() {
 
 #[test]
 fn quality_and_count_override_scale_caps_and_rates() {
-    assert_eq!(effective_cap(8, 0.07, 1.0), 0);
-    assert_eq!(effective_cap(32, 0.07, 1.0), 2);
-    assert_eq!(effective_cap(1, 1.0, 0.5), 1);
-    assert_eq!(effective_cap(1000, 1.0, 0.25), 250);
+    assert_eq!(effective_cap(10, 0.05, 1.0), 0);
+    assert_eq!(effective_cap(60, 0.05, 1.0), 3);
+    assert_eq!(effective_cap(3, 1.0, 0.2), 1);
+    assert_eq!(effective_cap(800, 1.0, 0.75), 600);
     assert_eq!(
         effective_cap(u32::MAX, 1e9, 1.0),
         wf_particles::MAX_PARTICLES

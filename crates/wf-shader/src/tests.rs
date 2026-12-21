@@ -8,8 +8,9 @@ attribute vec3 a_Position;
 attribute vec2 a_TexCoord;
 varying vec2 v_TexCoord;
 void main() {
-    gl_Position = mul(vec4(a_Position, 1.0), g_ModelViewProjectionMatrix);
-    v_TexCoord = a_TexCoord;
+    vec4 pos = vec4(a_Position.xyz, 1.0);
+    v_TexCoord = a_TexCoord.xy;
+    gl_Position = mul(pos, g_ModelViewProjectionMatrix);
 }
 ";
 
@@ -28,32 +29,32 @@ fn build(fs: &str) -> Translated {
 #[test]
 fn typical_pair_compiles_with_layout_and_linkage() {
     let fs = "
-// [COMBO] {\"material\":\"ui_mode\",\"combo\":\"EXTRA_FX\",\"default\":0}
-uniform sampler2D g_Texture0; // {\"material\":\"framebuffer\",\"label\":\"Albedo\",\"default\":\"util/white\"}
-uniform float g_Brightness; // {\"material\":\"brightness\",\"label\":\"Brightness\",\"default\":1.25,\"range\":[0,2]}
-uniform float g_UserAlpha;
+// [COMBO] {\"material\":\"sparkle_toggle\",\"combo\":\"SPARKLE\",\"default\":0}
+uniform sampler2D g_Texture0; // {\"material\":\"canvas\",\"label\":\"Canvas\",\"default\":\"util/black\"}
+uniform float g_Glow; // {\"material\":\"glow\",\"label\":\"Glow amount\",\"default\":0.75,\"range\":[0,3]}
+uniform float g_Fade;
 varying vec2 v_TexCoord;
 void main() {
-    vec4 c = texSample2D(g_Texture0, v_TexCoord);
-    c.rgb = lerp(c.rgb, CAST3(saturate(g_Brightness)), smoothstep(0.5, 0.5, v_TexCoord.x));
-    c.a *= g_UserAlpha;
-#if EXTRA_FX
-    c = vec4(1.0);
+    vec4 px = texSample2D(g_Texture0, v_TexCoord);
+    px.rgb = lerp(CAST3(saturate(g_Glow * 0.8)), px.rgb, smoothstep(0.2, 0.7, v_TexCoord.y));
+    px.a = px.a * g_Fade;
+#if SPARKLE
+    px = vec4(0.9, 0.9, 1.0, 1.0);
 #endif
-    gl_FragColor = c;
+    gl_FragColor = px;
 }
 ";
     let t = build(fs);
     assert_eq!(t.vertex_constants.size, 64);
     assert_eq!(t.vertex_constants.fields[0].hlsl_type, "float4x4");
-    let b = t.pixel_constants.field("g_Brightness").unwrap();
-    assert_eq!((b.offset, b.material.as_deref(), b.label.as_deref(), b.range), (0, Some("brightness"), Some("Brightness"), Some((0.0, 2.0))));
-    assert_eq!(b.default, Some(serde_json::json!(1.25)));
-    assert_eq!(t.pixel_constants.field("g_UserAlpha").unwrap().offset, 4);
+    let b = t.pixel_constants.field("g_Glow").unwrap();
+    assert_eq!((b.offset, b.material.as_deref(), b.label.as_deref(), b.range), (0, Some("glow"), Some("Glow amount"), Some((0.0, 3.0))));
+    assert_eq!(b.default, Some(serde_json::json!(0.75)));
+    assert_eq!(t.pixel_constants.field("g_Fade").unwrap().offset, 4);
     assert_eq!(t.pixel_constants.size, 16);
     assert_eq!(t.textures.len(), 1);
-    assert_eq!((t.textures[0].slot, t.textures[0].default.as_deref()), (0, Some("util/white")));
-    assert_eq!(t.combos[0].name, "EXTRA_FX");
+    assert_eq!((t.textures[0].slot, t.textures[0].default.as_deref()), (0, Some("util/black")));
+    assert_eq!(t.combos[0].name, "SPARKLE");
     assert_eq!(t.inputs.iter().map(|i| (i.semantic.as_str(), i.semantic_index)).collect::<Vec<_>>(), [("POSITION", 0), ("TEXCOORD", 0)]);
     assert!(t.pixel_hlsl.contains("g_Texture0.Sample(g_Texture0_wfs"));
     // identical varying structs in both stages
@@ -128,7 +129,7 @@ void main() {
     float d = v_TexCoord.x - 0.5;
     vec3 p = pow(vec3(d, -d, d), vec3(g_Power));
     float s = pow(d, 2.0);
-    d *= (d < 0.6) * 6.0;
+    d += (d > 0.25) * 3.0;
     uint a = uint(v_TexCoord.x * 100.0);
     uint b = a % 7u;
     int c = int(v_TexCoord.y * 10.0) % 3;
@@ -152,10 +153,10 @@ uniform vec3 g_Tint;
 uniform float g_After;
 uniform mat4x3 g_Bones[2];
 varying vec2 v_TexCoord;
-float Response(float l[16], float r[16]) { return (l[0] + r[15]) * 0.5; }
+float Blend16(float a[16], float b[16]) { return a[3] * 0.25 + b[12]; }
 void main() {
     int idx = int(clamp(v_TexCoord.x * 63.0, 0.0, 63.0));
-    float amp = g_AudioSpectrum64Left[idx] + Response(g_AudioSpectrum16Left, g_AudioSpectrum16Right);
+    float amp = g_AudioSpectrum64Left[idx] + Blend16(g_AudioSpectrum16Left, g_AudioSpectrum16Right);
     vec3 bone = mul(vec4(g_Tint, 1.0), g_Bones[1]);
     gl_FragColor = vec4(bone * amp + g_Pair.x, g_After);
 }
@@ -181,21 +182,21 @@ fn sampler_aliases_params_and_engine_macros() {
     let fs = "
 uniform sampler2D g_Texture0;
 uniform sampler2D g_Texture1;
-uniform sampler2D g_Mask; // {\"default\":\"util/black\",\"combo\":\"MASK\"}
-#define g_NormalMapSampler g_Texture1
+uniform sampler2D g_Cutout; // {\"default\":\"util/clear\",\"combo\":\"CUTOUT\"}
+#define g_DetailSampler g_Texture1
 varying vec2 v_TexCoord;
-vec4 SampleTwice(sampler2D tex, vec2 uv) { return texSample2D(tex, uv) * 2.0; }
-vec4 ViaMacro(DECLARE_SAMPLER2D_PARAMETER(t), vec2 uv) { return SampleTwice(t, uv); }
+vec4 Boost(sampler2D src, vec2 at) { return texSample2D(src, at) * 1.5; }
+vec4 Forward(DECLARE_SAMPLER2D_PARAMETER(s), vec2 at) { return Boost(s, at); }
 void main() {
-    vec4 a = texSample2D(g_Texture0, v_TexCoord);
-    vec4 n = texSample2D(g_NormalMapSampler, v_TexCoord);
-    vec4 m = SampleTwice(g_Mask, v_TexCoord) + ViaMacro(MAKE_SAMPLER2D_ARGUMENT(g_Texture0), v_TexCoord);
-    gl_FragColor = vec4(a.rgb * n.rgb * m.rgb, CASTF(CASTU(2.5)));
+    vec4 base = texSample2D(g_Texture0, v_TexCoord);
+    vec4 detail = texSample2D(g_DetailSampler, v_TexCoord);
+    vec4 cut = Boost(g_Cutout, v_TexCoord) + Forward(MAKE_SAMPLER2D_ARGUMENT(g_Texture0), v_TexCoord);
+    gl_FragColor = vec4(base.rgb + detail.rgb * cut.rgb, CASTF(CASTU(3.7)));
 }
 ";
     let t = build(fs);
-    let mask = t.textures.iter().find(|x| x.name == "g_Mask").unwrap();
-    assert_eq!((mask.slot, mask.combo.as_deref(), mask.default.as_deref()), (2, Some("MASK"), Some("util/black")));
+    let cut = t.textures.iter().find(|x| x.name == "g_Cutout").unwrap();
+    assert_eq!((cut.slot, cut.combo.as_deref(), cut.default.as_deref()), (2, Some("CUTOUT"), Some("util/clear")));
     assert!(t.pixel_hlsl.contains("g_Texture1.Sample(g_Texture1_wfs"));
 }
 
@@ -204,25 +205,25 @@ fn workshop_hlsl_idioms() {
     let fs = "
 uniform sampler2D g_Texture0;
 uniform sampler2D g_Texture1;
-uniform float g_Strength;
-uniform float u_Feather;
+uniform float g_Amount;
+uniform float u_Softness;
 varying vec2 v_TexCoord;
-const mat3 ToneMat = mat3(vec3(0.59719, 0.35458, 0.04823), vec3(0.07600, 0.90834, 0.01566), vec3(0.02840, 0.13383, 0.83777));
-const float FEATHER = u_Feather * 0.5;
-float counter = 0.0;
-vec3 ToneMap(vec3 c) { return saturate(mul(ToneMat, c)); }
+const mat3 Warmth = mat3(vec3(0.70, 0.25, 0.05), vec3(0.10, 0.80, 0.10), vec3(0.05, 0.20, 0.75));
+const float SOFT = u_Softness * 0.25 + 0.1;
+float ticks = 0.0;
+vec3 Warm(vec3 c) { return saturate(mul(Warmth, c)); }
 void main() {
-    v_TexCoord.y += 0.1;
-    float mask = texSample2D(g_Texture1, v_TexCoord);
-    float depth = mask;
-    depth *= (depth < 0.6) * 6.0;
-    vec3 graded = mix(0.5, ToneMap(texSample2D(g_Texture0, v_TexCoord) * g_Strength), saturate(depth));
-    float outside = step(0.5, v_TexCoord.x);
-    vec4 fin = outside ? vec4(graded, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
-    vec4 wide = fin;
-    vec2 narrow = wide * 0.5;
-    counter += 1.0;
-    gl_FragColor = vec4(fin.rgb * FEATHER + narrow.x * counter, fin.a);
+    v_TexCoord.x -= 0.05;
+    float lum = texSample2D(g_Texture1, v_TexCoord);
+    float weight = lum;
+    weight += (weight > 0.3) * 2.5;
+    vec3 toned = mix(0.2, Warm(texSample2D(g_Texture0, v_TexCoord) * g_Amount), saturate(weight));
+    float inside = step(v_TexCoord.y, 0.75);
+    vec4 res = inside ? vec4(toned, 1.0) : vec4(0.1, 0.1, 0.1, 1.0);
+    vec4 full = res;
+    vec2 pair = full * 0.25;
+    ticks += 2.0;
+    gl_FragColor = vec4(res.rgb * SOFT + pair.y * ticks, res.a);
 }
 ";
     build(fs);
@@ -278,12 +279,12 @@ void main() {
 fn require_and_include_are_handled() {
     let dir = std::env::temp_dir().join(format!("wf-shader-req-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("helper.h"), "vec4 helper_tint(vec4 c) { return c * 0.5; }").unwrap();
+    std::fs::write(dir.join("palette.h"), "vec4 palette_dim(vec4 c) { return c * vec4(0.9, 0.8, 0.7, 1.0); }").unwrap();
     let fs = "
-#include \"helper.h\"
+#include \"palette.h\"
 #require LightingV1
 varying vec2 v_TexCoord;
-void main() { gl_FragColor = helper_tint(vec4(v_TexCoord, 0.0, 1.0)); }
+void main() { gl_FragColor = palette_dim(vec4(v_TexCoord.yx, 0.4, 1.0)); }
 ";
     let opts = TranslateOptions { include_dirs: vec![dir.clone()], ..Default::default() };
     let t = build_with(VS, fs, &opts);
@@ -296,8 +297,8 @@ fn alpha_output_modes_wrap_early_returns() {
     let fs = "
 varying vec2 v_TexCoord;
 void main() {
-    if (v_TexCoord.x < 0.01) { gl_FragColor = vec4(1.0, 0.8, 0.0, 0.0); return; }
-    gl_FragColor = vec4(v_TexCoord, 0.0, 0.5);
+    if (v_TexCoord.y > 0.97) { gl_FragColor = vec4(0.2, 0.4, 0.9, 0.0); return; }
+    gl_FragColor = vec4(v_TexCoord.yx, 0.3, 0.6);
 }
 ";
     for (mode, needle) in [(AlphaOutput::Premultiplied, "gl_FragColor.rgb *= gl_FragColor.a"), (AlphaOutput::MixToWhite, "lerp((float3)1.0")] {

@@ -630,12 +630,12 @@ fn fit_centres_and_contains_bounds() {
 
 #[test]
 fn background_colours_parse_or_fall_back() {
-    assert_eq!(parse_color("#FF8000"), Some([1.0, 128.0 / 255.0, 0.0]));
-    assert_eq!(parse_color("0.1 0.2 0.3"), Some([0.1, 0.2, 0.3]));
+    assert_eq!(parse_color("#33CC99"), Some([0.2, 0.8, 0.6]));
+    assert_eq!(parse_color("0.25 0.5 0.75"), Some([0.25, 0.5, 0.75]));
     assert_eq!(parse_color(" 0.5, 1, 0 "), Some([0.5, 1.0, 0.0]));
     assert_eq!(parse_color("255 0 51"), Some([1.0, 0.0, 0.2]));
     assert_eq!(parse_color("2 -1 0.5"), Some([2.0 / 255.0, 0.0, 0.5 / 255.0]), "0..255 scale once any > 1");
-    for bad in ["", "invalid", "0.1 0.2", "1 2 3 4", "#12345", "#GGGGGG", "nan 0 0", "#ééé"] {
+    for bad in ["", "nonsense", "0.4 0.6", "1 2 3 4", "#12345", "#GGGGGG", "nan 0 0", "#ééé"] {
         assert_eq!(parse_color(bad), None, "{bad}");
     }
     let default = [0.0; 3];
@@ -643,10 +643,9 @@ fn background_colours_parse_or_fall_back() {
 }
 
 #[test]
-fn blend_mode_slots_are_distinct() {
-    let modes = [BlendMode::Normal, BlendMode::Additive, BlendMode::Multiplicative];
-    let idx: Vec<usize> = modes.iter().map(|m| m.index()).collect();
-    assert_eq!(idx, vec![0, 1, 2]);
+fn blend_mode_index_picks_its_own_pipeline() {
+    let picked = [BlendMode::Multiplicative, BlendMode::Normal, BlendMode::Additive].map(|m| m.index());
+    assert_eq!(picked, [2, 0, 1]);
 }
 
 #[test]
@@ -823,14 +822,14 @@ fn textures_are_premultiplied_without_edge_colour() {
     let dir = std::env::temp_dir().join(format!("wf-live2d-test-premul-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("edge.png");
-    std::fs::write(&p, png(3, 1, &[255, 128, 64, 0, 200, 100, 50, 128, 10, 20, 30, 255])).unwrap();
+    std::fs::write(&p, png(3, 1, &[90, 180, 40, 0, 240, 60, 120, 64, 7, 77, 177, 255])).unwrap();
     let img = wf_images::load(&p).unwrap();
     let px = &img.frames[0].pixels; // BGRA
     assert_eq!(&px[0..4], &[0, 0, 0, 0], "transparent texel carries no colour");
-    for (got, want) in px[4..8].iter().zip([25u8, 50, 100, 128]) {
+    for (got, want) in px[4..8].iter().zip([30u8, 15, 60, 64]) {
         assert!((*got as i32 - want as i32).abs() <= 1, "{:?}", &px[4..8]);
     }
-    assert_eq!(&px[8..12], &[30, 20, 10, 255]);
+    assert_eq!(&px[8..12], &[177, 77, 7, 255]);
     let _ = std::fs::remove_dir_all(dir);
 }
 

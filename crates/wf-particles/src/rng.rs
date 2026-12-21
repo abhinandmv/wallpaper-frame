@@ -99,13 +99,13 @@ mod tests {
 
     #[test]
     fn uniform_and_skewed_ranges_have_expected_means() {
-        let mut r = Rng::new(42);
+        let mut r = Rng::new(1234);
         let n = 20_000;
-        let uni: f32 = (0..n).map(|_| r.range(50.0, 450.0)).sum::<f32>() / n as f32;
-        assert!((uni - 250.0).abs() < 5.0, "{uni}");
-        // E[50 + 400 u^5] = 50 + 400 / 6.
-        let skew: f32 = (0..n).map(|_| r.skewed(50.0, 450.0, 5.0)).sum::<f32>() / n as f32;
-        assert!((skew - 116.7).abs() < 5.0, "{skew}");
+        let uni: f32 = (0..n).map(|_| r.range(-100.0, 300.0)).sum::<f32>() / n as f32;
+        assert!((uni - 100.0).abs() < 5.0, "{uni}");
+        // E[-100 + 400 u^3] = -100 + 400 / 4.
+        let skew: f32 = (0..n).map(|_| r.skewed(-100.0, 300.0, 3.0)).sum::<f32>() / n as f32;
+        assert!(skew.abs() < 5.0, "{skew}");
         assert!((0..n).all(|_| (0.0..1.0).contains(&r.unit())));
     }
 

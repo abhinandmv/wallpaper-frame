@@ -245,19 +245,19 @@ fn expect_rejected(s: &Scratch, archive: &Path, opts: &ImportOptions) -> ImportE
 #[test]
 fn unsafe_names_are_errors() {
     for bad in [
-        "../evil.txt",
-        "a/../../evil.txt",
-        "a\\..\\..\\evil.txt",
-        "/abs/path.txt",
-        "\\abs\\path.txt",
-        "C:/Windows/evil.dll",
-        "c:evil.txt",
-        "\\\\server\\share\\evil.txt",
-        "//server/share/evil.txt",
-        "\\\\?\\C:\\evil.txt",
+        "../breakout.log",
+        "x/../../breakout.log",
+        "x\\..\\..\\breakout.log",
+        "/rooted/notes.md",
+        "\\rooted\\notes.md",
+        "C:/Windows/sneaky.dll",
+        "c:breakout.log",
+        "\\\\server\\share\\breakout.log",
+        "//server/share/breakout.log",
+        "\\\\?\\C:\\breakout.log",
         "notes.txt:hidden",
-        "a/.. /evil.txt",
-        "a/.../evil.txt",
+        "a/.. /breakout.log",
+        "a/.../breakout.log",
         "CON",
         "dir/nul.txt",
         "com1.png",
@@ -288,11 +288,11 @@ fn junk_names_are_skipped_and_good_names_kept() {
         );
     }
     assert_eq!(
-        safe_rel_path("Hiyori/./runtime\\Hiyori.model3.json").unwrap(),
+        safe_rel_path("Pebblewick/./runtime\\Pebblewick.model3.json").unwrap(),
         Some(
-            PathBuf::from("Hiyori")
+            PathBuf::from("Pebblewick")
                 .join("runtime")
-                .join("Hiyori.model3.json")
+                .join("Pebblewick.model3.json")
         )
     );
     assert_eq!(
@@ -305,10 +305,10 @@ fn junk_names_are_skipped_and_good_names_kept() {
 fn zip_slip_archives_are_rejected_without_writing() {
     let s = Scratch::new("slip");
     for (i, bad) in [
-        "../evil.txt",
-        "ok/../../evil.txt",
-        "C:/evil.txt",
-        "\\\\?\\C:\\evil.txt",
+        "../breakout.log",
+        "up/../../breakout.log",
+        "C:/breakout.log",
+        "\\\\?\\C:\\breakout.log",
         "a.html:ads",
     ]
     .into_iter()
@@ -316,13 +316,13 @@ fn zip_slip_archives_are_rejected_without_writing() {
     {
         let z = s.file(
             &format!("slip{i}.zip"),
-            &zip(&[item("index.html", b"<p>"), item(bad, b"pwned")], false),
+            &zip(&[item("index.html", b"<p>"), item(bad, b"intruder")], false),
         );
         let err = expect_rejected(&s, &z, &s.opts());
         assert!(matches!(err, ImportError::UnsafePath(_)), "{bad}: {err}");
     }
     assert!(s.library_entries().is_empty());
-    assert!(!s.0.join("evil.txt").exists());
+    assert!(!s.0.join("breakout.log").exists());
 }
 
 #[test]
@@ -540,28 +540,28 @@ fn junk_entries_are_skipped_in_archives() {
 fn live2d_zip_gets_a_generated_project_json() {
     let s = Scratch::new("live2d");
     let z = s.file(
-        "Hiyori_Sample.zip",
+        "Pebblewick_Demo.zip",
         &zip(
             &[
                 deflated(
-                    "Hiyori/runtime/Hiyori.model3.json",
-                    br#"{"Version":3,"FileReferences":{"Moc":"Hiyori.moc3","Textures":["tex/t0.png"]}}"#,
+                    "Pebblewick/runtime/Pebblewick.model3.json",
+                    br#"{"Version":3,"FileReferences":{"Moc":"Pebblewick.moc3","Textures":["skin/atlas_00.png"]}}"#,
                 ),
-                item("Hiyori/runtime/Hiyori.moc3", b"MOC3"),
-                item("Hiyori/runtime/tex/t0.png", b"png"),
+                item("Pebblewick/runtime/Pebblewick.moc3", b"MOC3"),
+                item("Pebblewick/runtime/skin/atlas_00.png", b"png"),
             ],
             false,
         ),
     );
     let r = import(&z, &s.opts()).unwrap();
     assert_eq!(r.kind, Kind::Live2d);
-    assert_eq!(r.title, "Hiyori Sample");
-    assert_eq!(r.folder, s.0.join("lib").join("Hiyori Sample"));
+    assert_eq!(r.title, "Pebblewick Demo");
+    assert_eq!(r.folder, s.0.join("lib").join("Pebblewick Demo"));
     let m = Manifest::load(&r.folder).unwrap();
     assert_eq!(m.kind, Kind::Live2d);
-    assert_eq!(m.title, "Hiyori Sample");
-    assert_eq!(m.entry.as_deref(), Some("Hiyori.model3.json"));
-    assert_eq!(m.preview.as_deref(), Some("tex/t0.png"));
+    assert_eq!(m.title, "Pebblewick Demo");
+    assert_eq!(m.entry.as_deref(), Some("Pebblewick.model3.json"));
+    assert_eq!(m.preview.as_deref(), Some("skin/atlas_00.png"));
     assert!(m.entry_path(&r.folder).unwrap().is_file());
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
 }
@@ -758,7 +758,7 @@ fn seven_zip_web_wallpaper_is_imported() {
 fn seven_zip_slip_is_rejected() {
     let s = Scratch::new("7zslip");
     let p = s.0.join("drop").join("bad.7z");
-    seven_zip(&p, &[("index.html", b"<p>"), ("../evil.txt", b"pwned")]);
+    seven_zip(&p, &[("index.html", b"<p>"), ("../breakout.log", b"intruder")]);
     assert!(matches!(
         expect_rejected(&s, &p, &s.opts()),
         ImportError::UnsafePath(_)
