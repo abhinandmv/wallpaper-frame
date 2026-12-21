@@ -599,3 +599,82 @@ fn steady_state_does_not_allocate_with_ten_thousand_particles() {
         s.live()
     );
 }
+
+/// An emitter that follows the bass band of the stereo mix: 2 particles/s at silence, 20 at full.
+fn audio_emitter(extra: &str) -> Simulation {
+    sim(&format!(
+        r#"{{ "maxcount": 1000,
+            "emitter": [{{ "name": "boxrandom", "rate": 20, "distancemax": 10,
+                           "audioprocessingmode": 3, "audioprocessingbounds": "0.1 1",
+                           "audioprocessingfrequencystart": 0, "audioprocessingfrequencyend": 1 {extra} }}],
+            "initializer": [{{ "name": "lifetimerandom", "min": 100, "max": 100 }}] }}"#
+    ))
+}
+
+#[test]
+fn audio_reactive_emitters_follow_the_spectrum() {
+    // never fed audio: the authored rate
+    let mut plain = audio_emitter("");
+    run(&mut plain, 1.0);
+    assert!((19..=21).contains(&plain.live()), "{}", plain.live());
+
+    let quiet = [0.0f32; 64];
+    let mut loud = [0.0f32; 64];
+    loud[..8].fill(1.0); // the first 2 of 16 bands
+    let mut silent = audio_emitter("");
+    silent.set_audio(&quiet, &quiet);
+    run(&mut silent, 1.0);
+    assert!((1..=3).contains(&silent.live()), "lower bound at silence: {}", silent.live());
+    let mut bass = audio_emitter("");
+    bass.set_audio(&loud, &loud);
+    run(&mut bass, 1.0);
+    assert!((19..=21).contains(&bass.live()), "upper bound at full level: {}", bass.live());
+
+    // treble does not count for a bass-band emitter; the right-only mode ignores the left side
+    let mut treble = [0.0f32; 64];
+    treble[56..].fill(1.0);
+    let mut high = audio_emitter("");
+    high.set_audio(&treble, &treble);
+    run(&mut high, 1.0);
+    assert!(high.live() <= 3, "{}", high.live());
+    let mut left_only = sim(r#"{ "maxcount": 1000,
+        "emitter": [{ "name": "boxrandom", "rate": 20, "audioprocessingmode": 2, "audioprocessingbounds": "0 1" }],
+        "initializer": [{ "name": "lifetimerandom", "min": 100, "max": 100 }] }"#);
+    left_only.set_audio(&loud, &quiet);
+    run(&mut left_only, 1.0);
+    assert_eq!(left_only.live(), 0, "mode 2 listens to the right channel only");
+}
+
+#[test]
+fn audio_scales_turbulent_speed_and_vortex_strength() {
+    let speed = |audio: Option<f32>| {
+        let mut s = single(
+            10.0,
+            r#", { "name": "turbulentvelocityrandom", "speedmin": 100, "speedmax": 100, "audioprocessingmode": 3, "audioprocessingbounds": "0.5 1" }"#,
+            "",
+        );
+        if let Some(level) = audio {
+            s.set_audio(&[level; 16], &[level; 16]);
+        }
+        s.step(DT);
+        let v = s.instances()[0].velocity;
+        (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    };
+    assert!((speed(None) - 100.0).abs() < 0.5, "authored without audio");
+    assert!((speed(Some(0.0)) - 50.0).abs() < 0.5, "{}", speed(Some(0.0)));
+    assert!((speed(Some(1.0)) - 100.0).abs() < 0.5);
+
+    let swirl = |level: f32| {
+        let mut s = single(
+            10.0,
+            r#", { "name": "positionoffsetrandom", "distance": 0 }"#,
+            r#"{ "name": "vortex", "distanceinner": 0, "speedinner": 300, "distanceouter": 1000, "speedouter": 300,
+                 "offset": "-50 0 0", "audioprocessingmode": 3, "audioprocessingbounds": "0 1" }"#,
+        );
+        s.set_audio(&[level; 16], &[level; 16]);
+        run(&mut s, 0.1);
+        let v = s.instances()[0].velocity;
+        (v[0] * v[0] + v[1] * v[1]).sqrt()
+    };
+    assert!(swirl(0.0) < 1e-3 && swirl(1.0) > 20.0, "{} {}", swirl(0.0), swirl(1.0));
+}

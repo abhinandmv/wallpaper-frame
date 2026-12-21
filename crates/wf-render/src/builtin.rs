@@ -162,3 +162,26 @@ void main() {
     v_Color = a_Tangent;
 }
 ";
+
+/// Hardware-decoded video: NV12 luma (slot 0) and chroma (slot 1) planes to RGB.
+/// `g_WfYuv.x` picks BT.601 over BT.709 coefficients, `g_WfYuv.y` full over studio range.
+pub const NV12_FS: &str = "
+uniform sampler2D g_Texture0;
+uniform sampler2D g_Texture1;
+uniform vec2 g_WfUvScale;
+uniform vec2 g_WfYuv;
+varying vec2 v_TexCoord;
+void main() {
+    vec2 uv = v_TexCoord * g_WfUvScale;
+    float luma = texSample2D(g_Texture0, uv).r;
+    vec2 c = texSample2D(g_Texture1, uv).rg - 0.5;
+    float y = mix((luma - 0.0625) * 1.1644, luma, g_WfYuv.y);
+    c *= mix(1.1384, 1.0, g_WfYuv.y);
+    vec3 k709 = vec3(1.5748, 0.1873, 0.4681);
+    vec3 k601 = vec3(1.4020, 0.3441, 0.7141);
+    vec3 k = mix(k709, k601, g_WfYuv.x);
+    float kb = mix(1.8556, 1.7720, g_WfYuv.x);
+    vec3 rgb = vec3(y + k.x * c.y, y - k.y * c.x - k.z * c.y, y + kb * c.x);
+    gl_FragColor = vec4(saturate(rgb), 1.0);
+}
+";

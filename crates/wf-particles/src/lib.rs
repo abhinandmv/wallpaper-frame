@@ -14,6 +14,7 @@ mod noise;
 mod rng;
 
 pub use noise::{fbm3, noise_vec3, noise3};
+pub use modules::{AUDIO_BANDS, AudioResponse};
 pub use rng::{Rng, hash_unit, hsv_to_rgb, mix64};
 
 use modules::{EmitterRt, Init, Op, Remap, RemapFn, RemapIn, RemapOp, RemapOut, Shape, normalize};
@@ -140,6 +141,13 @@ pub struct Simulation {
     emitters: Vec<EmitterRt>,
     inits: Vec<Init>,
     ops: Vec<Op>,
+    /// `audioprocessing*` settings per initializer / operator, and their current gains.
+    init_audio: Vec<Option<AudioResponse>>,
+    op_audio: Vec<Option<AudioResponse>>,
+    init_gain: Vec<f32>,
+    op_gain: Vec<f32>,
+    /// Spectrum per channel; `None` until [`Simulation::set_audio`] is called.
+    audio: Option<Box<([f32; AUDIO_BANDS], [f32; AUDIO_BANDS])>>,
     moves: bool,
     spins: bool,
     cap: usize,
@@ -268,7 +276,8 @@ struct SpawnCtx<'a> {
     offset: [f32; 3],
 }
 
-fn apply_init(init: &Init, p: &mut Particle, rng: &mut Rng, c: &SpawnCtx) {
+/// `gain` is the module's audio response (1 without audio).
+fn apply_init(init: &Init, gain: f32, p: &mut Particle, rng: &mut Rng, c: &SpawnCtx) {
     match init {
         Init::Lifetime(r) => p.life = rng.skewed(r.min, r.max, r.exp),
         Init::Size(r) => p.size0 = rng.skewed(r.min, r.max, r.exp),
@@ -296,7 +305,7 @@ fn apply_init(init: &Init, p: &mut Particle, rng: &mut Rng, c: &SpawnCtx) {
             let tt = (c.time + rng.range(phase[0], phase[1])) * timescale;
             let n = noise_vec3(add(scaled(p.pos, *scale), [tt, tt * 0.61, tt * 0.29]));
             let dir = normalize(n).unwrap_or_else(|| rng.direction());
-            p.vel = add(p.vel, scaled(dir, rng.range(speed[0], speed[1])));
+            p.vel = add(p.vel, scaled(dir, rng.range(speed[0], speed[1]) * gain));
         }
         Init::PositionOffset(r) => p.pos = add(p.pos, skewed3(rng, r)),
         Init::SequenceAround {
@@ -347,7 +356,8 @@ struct OpCtx<'a> {
     time: f32,
 }
 
-fn apply_op(op: &Op, k: usize, p: &mut Particle, dt: f32, t: f32, c: &OpCtx) {
+/// `gain` is the module's audio response (1 without audio).
+fn apply_op(op: &Op, gain: f32, k: usize, p: &mut Particle, dt: f32, t: f32, c: &OpCtx) {
     match op {
         Op::Movement { gravity, drag } => {
             p.vel = scaled(add(p.vel, scaled(*gravity, dt)), (1.0 - drag * dt).max(0.0));
@@ -402,7 +412,7 @@ fn apply_op(op: &Op, k: usize, p: &mut Particle, dt: f32, t: f32, c: &OpCtx) {
             let speed = lerp(speed[0], speed[1], pconst(p, k, 2));
             let tt = (c.time + lerp(phase[0], phase[1], pconst(p, k, 3))) * timescale * scale;
             let n = noise_vec3(add(scaled(p.pos, *scale), [tt, tt * 0.61, tt * 0.29]));
-            p.vel = add(p.vel, scaled(mul(n, *mask), speed * dt));
+            p.vel = add(p.vel, scaled(mul(n, *mask), speed * gain * dt));
         }
         Op::Vortex {
             axis,
@@ -422,7 +432,7 @@ fn apply_op(op: &Op, k: usize, p: &mut Particle, dt: f32, t: f32, c: &OpCtx) {
                 } else {
                     lerp(inner[1], outer[1], (d - inner[0]) / (outer[0] - inner[0]))
                 };
-                p.vel = add(p.vel, scaled(tangent, s * dt));
+                p.vel = add(p.vel, scaled(tangent, s * gain * dt));
             }
         }
         Op::Attract {
@@ -538,16 +548,24 @@ impl Simulation {
             })
             .collect();
         let mut inits = Vec::new();
+        let mut init_audio = Vec::new();
         for m in &sys.initializers {
             match modules::initializer(m) {
-                Some(i) => inits.push(i),
+                Some(i) => {
+                    inits.push(i);
+                    init_audio.push(modules::audio_response(&m.params));
+                }
                 None => unknown.push(format!("initializer:{}", m.name)),
             }
         }
         let mut ops = Vec::new();
+        let mut op_audio = Vec::new();
         for m in &sys.operators {
             match modules::operator(m) {
-                Some(o) => ops.push(o),
+                Some(o) => {
+                    ops.push(o);
+                    op_audio.push(modules::audio_response(&m.params));
+                }
                 None => unknown.push(format!("operator:{}", m.name)),
             }
         }
@@ -655,8 +673,13 @@ impl Simulation {
             emitters,
             moves: ops.iter().any(|o| matches!(o, Op::Movement { .. })),
             spins: ops.iter().any(|o| matches!(o, Op::AngularMovement { .. })),
+            init_gain: vec![1.0; inits.len()],
+            op_gain: vec![1.0; ops.len()],
             inits,
             ops,
+            init_audio,
+            op_audio,
+            audio: None,
             cap,
             rate_scale: finite_or(tuning.rate, 1.0).max(0.0) * q,
             quality: q,
@@ -705,6 +728,7 @@ impl Simulation {
 
     /// Advances by `dt` seconds (clamped to 0..0.25).
     pub fn step(&mut self, dt: f32) {
+        self.update_gains();
         let dt = if dt.is_finite() {
             dt.clamp(0.0, 0.25)
         } else {
@@ -728,6 +752,22 @@ impl Simulation {
         self.write_output();
     }
 
+    /// Recomputes audio gains from the latest spectrum (no-op until audio is set).
+    fn update_gains(&mut self) {
+        let Some(a) = self.audio.as_deref() else { return };
+        let (l, r) = (&a.0, &a.1);
+        let gain = |x: &Option<AudioResponse>| x.map_or(1.0, |x| x.gain(l, r));
+        for e in &mut self.emitters {
+            e.gain = gain(&e.audio);
+        }
+        for (g, a) in self.init_gain.iter_mut().zip(&self.init_audio) {
+            *g = gain(a);
+        }
+        for (g, a) in self.op_gain.iter_mut().zip(&self.op_audio) {
+            *g = gain(a);
+        }
+    }
+
     fn emit(&mut self, dt: f32) {
         for i in 0..self.emitters.len() {
             let e = &mut self.emitters[i];
@@ -741,7 +781,7 @@ impl Simulation {
                 n += burst_count(e.burst, self.quality);
             }
             if e.duration <= 0.0 || t < e.duration {
-                e.accum += e.rate * self.rate_scale * dt;
+                e.accum += e.rate * e.gain * self.rate_scale * dt;
                 let whole = e.accum.floor();
                 e.accum -= whole;
                 n += whole as u32;
@@ -763,7 +803,7 @@ impl Simulation {
         for i in 0..self.emitters.len() {
             let n = self
                 .rng
-                .round_stochastic(self.emitters[i].rate * self.rate_scale * dt);
+                .round_stochastic(self.emitters[i].rate * self.emitters[i].gain * self.rate_scale * dt);
             for _ in 0..n {
                 if !self.spawn(i, add(at, self.anchor)) {
                     return;
@@ -842,8 +882,8 @@ impl Simulation {
             index: self.spawned,
             offset: off,
         };
-        for init in &self.inits {
-            apply_init(init, &mut p, rng, &ctx);
+        for (init, gain) in self.inits.iter().zip(&self.init_gain) {
+            apply_init(init, *gain, &mut p, rng, &ctx);
         }
         let s = &self.scale;
         if let Some(m) = &self.xform {
@@ -891,8 +931,8 @@ impl Simulation {
             p.size = p.size0;
             p.alpha = p.alpha0;
             p.color = p.color0;
-            for (k, op) in self.ops.iter().enumerate() {
-                apply_op(op, k, &mut p, dt, t, &ctx);
+            for (k, (op, gain)) in self.ops.iter().zip(&self.op_gain).enumerate() {
+                apply_op(op, *gain, k, &mut p, dt, t, &ctx);
             }
             if self.moves {
                 p.pos = add(p.pos, scaled(p.vel, dt));
@@ -1060,6 +1100,27 @@ impl Simulation {
     /// Current control point positions.
     pub fn control_points(&self) -> &[[f32; 3]; CONTROL_POINTS] {
         &self.cps
+    }
+
+    /// Feeds the audio spectrum (any number of bins per channel, 0..1, low frequencies first).
+    /// Modules with `audioprocessing*` keys follow it from the next step; until the first call
+    /// they behave as authored. Child systems get the same spectrum.
+    pub fn set_audio(&mut self, left: &[f32], right: &[f32]) {
+        fn bands(src: &[f32]) -> [f32; AUDIO_BANDS] {
+            std::array::from_fn(|i| {
+                let (a, b) = (i * src.len() / AUDIO_BANDS, ((i + 1) * src.len() / AUDIO_BANDS).max(i * src.len() / AUDIO_BANDS + 1));
+                let part = src.get(a..b.min(src.len())).unwrap_or(&[]);
+                if part.is_empty() { 0.0 } else { part.iter().map(|v| finite_or(*v, 0.0)).sum::<f32>() / part.len() as f32 }
+            })
+        }
+        let spectrum = (bands(left), bands(right));
+        match &mut self.audio {
+            Some(a) => **a = spectrum,
+            None => self.audio = Some(Box::new(spectrum)),
+        }
+        for c in &mut self.children {
+            c.sim.set_audio(left, right);
+        }
     }
 
     /// Frames in the material's sprite sheet; frame indices stay below it.

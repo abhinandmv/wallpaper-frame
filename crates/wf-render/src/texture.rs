@@ -19,6 +19,8 @@ pub struct GpuTexture {
     pub sprites: Option<SpriteSheet>,
     pub clamp: bool,
     pub nearest: bool,
+    /// Index of the video player feeding this texture, if it is a video.
+    pub video: Option<usize>,
 }
 
 impl GpuTexture {
@@ -40,6 +42,7 @@ impl GpuTexture {
             sprites: None,
             clamp: false,
             nearest: false,
+            video: None,
         })
     }
 
@@ -59,6 +62,7 @@ impl GpuTexture {
             sprites: tex.sprites.clone(),
             clamp: flags.has(TexFlags::CLAMP),
             nearest: flags.has(TexFlags::NEAREST),
+            video: None,
         };
         if tex.is_video {
             // shortcut: videos inside scenes show mid-grey; decode with wf-media when the app wires it.

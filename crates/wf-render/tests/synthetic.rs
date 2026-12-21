@@ -82,6 +82,9 @@ impl Pkg {
             .add(&format!("materials/{n}.tex"), texture)
     }
     fn load(self, w: u32, h: u32, user: Option<UserValues>) -> SceneRenderer {
+        self.load_with(w, h, user, |_| {})
+    }
+    fn load_with(self, w: u32, h: u32, user: Option<UserValues>, tweak: impl FnOnce(&mut LoadOptions)) -> SceneRenderer {
         let mut b = wf_pkg::ArchiveBuilder::new();
         for (n, d) in self.0 {
             b = b.file(&n, d);
@@ -96,6 +99,8 @@ impl Pkg {
             shader_cache_dir: Some(std::env::temp_dir().join("wf-render-test-shaders")),
             ..Default::default()
         };
+        let mut opts = opts;
+        tweak(&mut opts);
         let r = SceneRenderer::load_archive(&device, archive, opts).unwrap();
         assert!(r.report().skipped.is_empty(), "{:?}", r.report());
         r
@@ -445,8 +450,9 @@ fn keyframes_keep_running_on_fields_a_script_does_not_touch() {
 }
 
 /// A one-bone puppet: a 16×16 quad around the origin fully weighted to bone 0, and clip 7
-/// moving that bone from x=0 to x=`dx` over one second (held at the end).
-fn puppet_mdl(dx: f32) -> Vec<u8> {
+/// moving that bone from x=0 to x=`dx` over one second (held at the end). With `morph_dx`, the
+/// mesh also carries a blend shape shifting every vertex by that much, which clip 7 fades in.
+fn puppet_mdl(dx: f32, morph_dx: Option<f32>) -> Vec<u8> {
     let mut o = Vec::new();
     let u = |o: &mut Vec<u8>, v: u32| o.extend(v.to_le_bytes());
     let f = |o: &mut Vec<u8>, vs: &[f32]| vs.iter().for_each(|v| o.extend(v.to_le_bytes()));
@@ -455,7 +461,7 @@ fn puppet_mdl(dx: f32) -> Vec<u8> {
         o.push(0);
     };
     const FLAGS: u32 = 0x1 | 0x2 | 0x4 | 0x0080_0000 | 0x0100_0000 | 0x8;
-    s(&mut o, "MDLV0019");
+    s(&mut o, if morph_dx.is_some() { "MDLV0023" } else { "MDLV0019" });
     for v in [FLAGS, 1, 1] {
         u(&mut o, v);
     }
@@ -474,6 +480,16 @@ fn puppet_mdl(dx: f32) -> Vec<u8> {
     u(&mut o, 12);
     for i in [0u16, 1, 2, 0, 2, 3] {
         o.extend(i.to_le_bytes());
+    }
+    if let Some(m) = morph_dx {
+        o.push(1);
+        u(&mut o, 1);
+        u(&mut o, 4 * 12);
+        for _ in 0..4 {
+            f(&mut o, &[m, 0.0, 0.0]);
+        }
+        o.push(0); // no index groups
+        u(&mut o, 0); // no masks
     }
     let section = |o: &mut Vec<u8>, tag: &str| {
         o.extend(tag.as_bytes());
@@ -508,7 +524,17 @@ fn puppet_mdl(dx: f32) -> Vec<u8> {
         f(&mut o, &[x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
     }
     u(&mut o, 0);
-    o.extend([0u8, 0]);
+    o.push(0); // no bone alpha
+    match morph_dx {
+        Some(_) => {
+            o.push(1);
+            for v in [1, 0, 0, 8] {
+                u(&mut o, v);
+            }
+            f(&mut o, &[0.0, 1.0]);
+        }
+        None => o.push(0),
+    }
     f(&mut o, &[0.0; 6]);
     u(&mut o, 0);
     close(&mut o, at);
@@ -544,7 +570,7 @@ fn skinned_puppet_follows_its_animation_layer() {
         "animationlayers":[{"id":1,"name":"slide","animation":7,"rate":1,"blend":1,"visible":true}]}"#);
     let mut r = Pkg::new(&scene)
         .add("models/p.json", r#"{"material":"materials/p.json","puppet":"models/p.mdl"}"#)
-        .add("models/p.mdl", puppet_mdl(24.0))
+        .add("models/p.mdl", puppet_mdl(24.0, None))
         .add("materials/p.json", r#"{"passes":[{"shader":"skin","textures":["p"]}]}"#)
         .add("materials/p.tex", solid(2, 2, [255, 255, 255, 255]))
         .add("shaders/skin.vert", SKIN_VS)
@@ -668,36 +694,59 @@ fn write_test_mp4(path: &std::path::Path, frames: &[[u8; 4]]) -> Option<()> {
     Some(())
 }
 
-#[test]
-fn video_textures_play_loop_and_pause_with_the_scene() {
-    let dir = std::env::temp_dir().join(format!("wf-render-video-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+/// Half a second of teal then half a second of amber (BGRA), encoded here; `None` when this
+/// machine has no H.264 encoder.
+fn teal_amber_clip() -> Option<Vec<u8>> {
+    let dir = std::env::temp_dir().join(format!("wf-render-video-{}-{:?}", std::process::id(), std::thread::current().id()));
+    std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join("clip.mp4");
-    // half a second of teal, then half a second of amber (BGRA)
     let mut frames = vec![[200u8, 180, 0, 255]; 15];
     frames.extend(vec![[0u8, 150, 240, 255]; 15]);
-    let made = write_test_mp4(&path, &frames).is_some();
-    eprintln!("test clip encoded here: {made}");
-    let mp4 = if made {
-        std::fs::read(&path).unwrap()
-    } else {
-        // no H.264 encoder here: fall back to a local workshop video, read-only
-        let fallback = std::path::Path::new(r"B:\Games\Steam\steamapps\workshop\content\431960\3720719051\Mijn video.mp4");
-        match std::fs::read(fallback) {
-            Ok(b) => b,
-            Err(_) => {
-                eprintln!("no H.264 encoder and no fallback video; skipping");
-                return;
-            }
-        }
-    };
+    let made = write_test_mp4(&path, &frames).and_then(|()| std::fs::read(&path).ok());
     let _ = std::fs::remove_dir_all(&dir);
-    let scene = ortho(20, 20, r#"{"id":61,"name":"Screen","image":"models/screen.json","origin":"10 10 0","size":"20 20"}"#);
-    let mut r = Pkg::new(&scene)
+    made
+}
+
+fn is_teal(p: [u8; 4]) -> bool {
+    p[1] > 140 && p[2] > 150 && p[0] < 60
+}
+
+fn is_amber(p: [u8; 4]) -> bool {
+    p[0] > 200 && p[1] > 110 && p[2] < 60
+}
+
+/// A 20×20 scene whose single layer shows `mp4`, with an optional script (on `angles`, which
+/// it leaves alone, so `thisLayer` changes are not overridden by the script's return value).
+fn video_scene(mp4: &[u8], script: Option<&str>) -> SceneRenderer {
+    video_scene_with(mp4, script, false)
+}
+
+fn video_scene_with(mp4: &[u8], script: Option<&str>, software: bool) -> SceneRenderer {
+    let angles = match script {
+        Some(src) => format!(r#"{{"value":"0 0 0","script":{}}}"#, serde_json::to_string(src).unwrap()),
+        None => r#""0 0 0""#.into(),
+    };
+    let scene = ortho(20, 20, &format!(r#"{{"id":61,"name":"Screen","image":"models/screen.json","origin":"10 10 0","size":"20 20","angles":{angles}}}"#));
+    Pkg::new(&scene)
         .add("models/screen.json", r#"{"material":"materials/screen.json"}"#)
         .add("materials/screen.json", r#"{"passes":[{"shader":"img","textures":["screen"]}]}"#)
-        .add("materials/screen.tex", tex(64, 64, &mp4, &[]))
-        .load(20, 20, None);
+        .add("materials/screen.tex", tex(64, 64, mp4, &[]))
+        .load_with(20, 20, None, |o| o.software_video = software)
+}
+
+#[test]
+fn video_textures_play_loop_and_pause_with_the_scene() {
+    let clip = teal_amber_clip();
+    eprintln!("test clip encoded here: {}", clip.is_some());
+    let Some(mp4) = clip.or_else(|| {
+        // no H.264 encoder here: fall back to a local workshop video, read-only
+        std::fs::read(r"B:\Games\Steam\steamapps\workshop\content\431960\3720719051\Mijn video.mp4").ok()
+    }) else {
+        eprintln!("no H.264 encoder and no fallback video; skipping");
+        return;
+    };
+    let ours = is_teal(at(&video_scene(&mp4, None).capture().unwrap(), 10, 10));
+    let mut r = video_scene(&mp4, None);
     assert_eq!(r.report().videos, 1, "{:?}", r.report());
     let first = r.capture().unwrap();
     r.update(0.7, &FrameInputs::default());
@@ -706,15 +755,44 @@ fn video_textures_play_loop_and_pause_with_the_scene() {
     r.pause(true);
     r.update(0.3, &FrameInputs::default());
     assert_eq!(r.capture().unwrap(), later, "paused scenes hold the video frame");
-    if made {
-        let (teal, amber) = (at(&first, 10, 10), at(&later, 10, 10));
-        assert!(teal[1] > 140 && teal[2] > 150 && teal[0] < 60, "teal: {teal:?}");
-        assert!(amber[0] > 200 && amber[1] > 110 && amber[2] < 60, "amber: {amber:?}");
+    if ours {
+        assert!(is_teal(at(&first, 10, 10)) && is_amber(at(&later, 10, 10)), "{:?} {:?}", at(&first, 10, 10), at(&later, 10, 10));
         r.pause(false);
         r.update(0.5, &FrameInputs::default());
         let looped = at(&r.capture().unwrap(), 10, 10);
-        assert!(looped[2] > 150 && looped[0] < 60, "looped back to teal: {looped:?}");
+        assert!(is_teal(looped), "looped back to teal: {looped:?}");
     }
+}
+
+#[test]
+fn scripts_pause_seek_and_hear_the_end_of_videos() {
+    let Some(mp4) = teal_amber_clip() else {
+        eprintln!("no H.264 encoder; skipping");
+        return;
+    };
+    // paused from init; after 0.5 s the script jumps to 0.7 s (amber) while still paused
+    let seek = "export function init(v) { thisLayer.getVideoTexture().pause(); return v; }
+        export function update(v) { if (engine.runtime > 0.5) thisLayer.getVideoTexture().setCurrentTime(0.7); return v; }";
+    let mut r = video_scene(&mp4, Some(seek));
+    assert_eq!(r.report().scripts_loaded, 1, "{:?}", r.report());
+    r.update(0.3, &FrameInputs::default());
+    assert!(is_teal(at(&r.capture().unwrap(), 10, 10)), "paused by script at the first frame");
+    r.update(0.3, &FrameInputs::default());
+    let jumped = at(&r.capture().unwrap(), 10, 10);
+    assert!(is_amber(jumped), "seeked to 0.7 s: {jumped:?}");
+    r.update(1.0, &FrameInputs::default());
+    assert!(is_amber(at(&r.capture().unwrap(), 10, 10)), "still paused after the seek");
+
+    // an ended callback hides the layer once the clip finishes
+    let ended = "export function init(v) { thisLayer.getVideoTexture().addEndedCallback(() => { thisLayer.visible = false; }); return v; }
+        export function update(v) { return v; }";
+    let mut r = video_scene(&mp4, Some(ended));
+    r.update(0.5, &FrameInputs::default());
+    assert!(!near(at(&r.capture().unwrap(), 10, 10), [0, 0, 0], 2), "playing");
+    for _ in 0..8 {
+        r.update(0.1, &FrameInputs::default());
+    }
+    assert!(near(at(&r.capture().unwrap(), 10, 10), [0, 0, 0], 2), "hidden by the ended callback: {:?}", at(&r.capture().unwrap(), 10, 10));
 }
 
 #[test]
@@ -757,4 +835,87 @@ fn refracting_particles_bend_the_frame_instead_of_painting_their_mask() {
     // 3 px left of the seam now reads from the right (plum) half
     assert!(near(at(&bent, 17, 10), [150, 40, 120], 6), "bent: {:?}", at(&bent, 17, 10));
     assert!(near(at(&bent, 3, 10), [0, 140, 140], 4), "outside the particle nothing moves");
+}
+
+#[test]
+fn audio_drives_reactive_particle_emitters() {
+    // 40 particles/s of 3-px dots scattered over the scene, scaled from 0 at silence to 1 at full bass
+    let scene = ortho(40, 40, r#"{"id":81,"name":"Beat","particle":"particles/beat.json","origin":"20 20 0"}"#);
+    let preset = r#"{"material":"materials/dot.json","maxcount":500,
+        "emitter":[{"name":"boxrandom","rate":40,"distancemax":"18 18 0","audioprocessingmode":3,"audioprocessingbounds":"0 1",
+                    "audioprocessingfrequencystart":0,"audioprocessingfrequencyend":3}],
+        "initializer":[{"name":"lifetimerandom","min":100,"max":100},{"name":"sizerandom","min":3,"max":3}]}"#;
+    let build = || {
+        Pkg::new(&scene)
+            .add("particles/beat.json", preset)
+            .add("materials/dot.json", r#"{"passes":[{"shader":"genericparticle","blending":"additive","textures":["dot"]}]}"#)
+            .add("materials/dot.tex", solid(2, 2, [255, 255, 255, 255]))
+            .load(40, 40, None)
+    };
+    let lit = |i: &Rgba| i.pixels.as_chunks::<4>().0.iter().filter(|p| p[0] > 100).count();
+    let mut silent = build();
+    let mut loud = build();
+    let quiet = [0.0f32; 128];
+    let mut bass = [0.0f32; 128];
+    bass[..16].fill(1.0);
+    bass[64..80].fill(1.0);
+    for _ in 0..10 {
+        silent.update(0.1, &FrameInputs { audio: Some(&quiet), ..Default::default() });
+        loud.update(0.1, &FrameInputs { audio: Some(&bass), ..Default::default() });
+    }
+    let (s, l) = (lit(&silent.capture().unwrap()), lit(&loud.capture().unwrap()));
+    assert_eq!(s, 0, "silence emits nothing");
+    assert!(l > 150, "full bass emits about 40 dots: {l} lit pixels");
+}
+
+#[test]
+fn blend_shapes_follow_their_clip_weights() {
+    // the bone stays put; the clip fades in a blend shape that moves the quad 24 px right
+    let scene = ortho(64, 16, r#"{"id":91,"name":"Face","image":"models/face.json","origin":"16 8 0","size":"16 16",
+        "animationlayers":[{"id":1,"name":"smile","animation":7,"rate":1,"blend":1,"visible":true}]}"#);
+    let mut r = Pkg::new(&scene)
+        .add("models/face.json", r#"{"material":"materials/face.json","puppet":"models/face.mdl"}"#)
+        .add("models/face.mdl", puppet_mdl(0.0, Some(24.0)))
+        .add("materials/face.json", r#"{"passes":[{"shader":"skin","textures":["face"]}]}"#)
+        .add("materials/face.tex", solid(2, 2, [90, 200, 255, 255]))
+        .add("shaders/skin.vert", SKIN_VS)
+        .add("shaders/skin.frag", FS)
+        .load(64, 16, None);
+    assert_eq!(r.report().skinned, 1, "{:?}", r.report());
+    let rest = r.capture().unwrap();
+    assert!(near(at(&rest, 16, 8), [90, 200, 255], 3) && at(&rest, 40, 8)[2] < 5, "weight 0");
+    r.update(0.5, &FrameInputs::default());
+    let half = r.capture().unwrap();
+    assert!(near(at(&half, 28, 8), [90, 200, 255], 3) && at(&half, 12, 8)[2] < 5, "weight 0.5: {:?}", at(&half, 28, 8));
+    r.update(1.0, &FrameInputs::default());
+    let full = r.capture().unwrap();
+    assert!(near(at(&full, 40, 8), [90, 200, 255], 3) && at(&full, 16, 8)[2] < 5, "weight 1: {:?}", at(&full, 40, 8));
+}
+
+#[test]
+fn hardware_and_software_video_decoding_agree() {
+    let Some(mp4) = teal_amber_clip() else {
+        eprintln!("no H.264 encoder; skipping");
+        return;
+    };
+    let mut frames = Vec::new();
+    for software in [false, true] {
+        let mut r = video_scene_with(&mp4, None, software);
+        let hw = r.report().videos_hardware;
+        eprintln!("software={software}: hardware-decoded videos = {hw}");
+        if software {
+            assert_eq!(hw, 0);
+        }
+        let a = r.capture().unwrap();
+        r.update(0.7, &FrameInputs::default());
+        let b = r.capture().unwrap();
+        assert!(is_teal(at(&a, 10, 10)) && is_amber(at(&b, 10, 10)), "software={software}: {:?} {:?}", at(&a, 10, 10), at(&b, 10, 10));
+        frames.push((a, b));
+    }
+    // the two decoders and our colour conversion land within a few levels of each other
+    for k in 0..2 {
+        let (x, y) = if k == 0 { (&frames[0].0, &frames[1].0) } else { (&frames[0].1, &frames[1].1) };
+        let c = compare(x, y).unwrap();
+        assert!(c.max_diff <= 12, "frame {k}: max diff {}", c.max_diff);
+    }
 }

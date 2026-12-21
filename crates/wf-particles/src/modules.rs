@@ -32,6 +32,65 @@ fn cp(m: &Params, k: &str, d: usize) -> usize {
     (f(m, k, d as f32).max(0.0) as usize).min(crate::CONTROL_POINTS - 1)
 }
 
+/// Audio bands the simulation keeps per channel.
+pub const AUDIO_BANDS: usize = 16;
+
+/// How a module follows the audio spectrum (`audioprocessing*` keys).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioResponse {
+    /// 1 = left, 2 = right, anything else = both channels averaged.
+    pub channel: u8,
+    /// Inclusive band range, 0..AUDIO_BANDS.
+    pub bands: [usize; 2],
+    /// Level is raised to this power before mapping (sharper peaks above 1).
+    pub exponent: f32,
+    /// Gain at silence and at full level.
+    pub bounds: [f32; 2],
+}
+
+impl AudioResponse {
+    /// The gain for the current spectrum (`left`, `right` hold AUDIO_BANDS values in 0..1).
+    pub fn gain(&self, left: &[f32; AUDIO_BANDS], right: &[f32; AUDIO_BANDS]) -> f32 {
+        let [a, b] = self.bands;
+        let band = |i: usize| match self.channel {
+            1 => left[i],
+            2 => right[i],
+            _ => 0.5 * (left[i] + right[i]),
+        };
+        let level = (a..=b).map(band).sum::<f32>() / (b - a + 1) as f32;
+        let level = level.clamp(0.0, 1.0).powf(self.exponent.max(1e-3));
+        self.bounds[0] + (self.bounds[1] - self.bounds[0]) * level
+    }
+}
+
+/// `None` unless the module asks for audio (`audioprocessingmode` present and not 0).
+pub(crate) fn audio_response(m: &Params) -> Option<AudioResponse> {
+    let mode = f(m, "audioprocessingmode", 0.0);
+    if mode <= 0.0 {
+        return None;
+    }
+    let last = (AUDIO_BANDS - 1) as f32;
+    let (has_start, has_end) = (m.contains_key("audioprocessingfrequencystart"), m.contains_key("audioprocessingfrequencyend"));
+    let start = f(m, "audioprocessingfrequencystart", 0.0).clamp(0.0, last);
+    // no range given: the whole spectrum; only a start: that one band
+    let end = match (has_start, has_end) {
+        (_, true) => f(m, "audioprocessingfrequencyend", 0.0).clamp(0.0, last),
+        (true, false) => start,
+        (false, false) => last,
+    };
+    let bounds = m.get("audioprocessingbounds").map(numbers).unwrap_or_default();
+    let bounds = match bounds.as_slice() {
+        [lo, hi, ..] if lo.is_finite() && hi.is_finite() => [*lo, *hi],
+        _ => [0.0, 1.0],
+    };
+    Some(AudioResponse {
+        channel: mode as u8,
+        bands: [start.min(end) as usize, start.max(end) as usize],
+        exponent: f(m, "audioprocessingexponent", 1.0),
+        bounds,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Shape {
     Box,
@@ -56,6 +115,9 @@ pub(crate) struct EmitterRt {
     pub control_point: Option<usize>,
     pub accum: f32,
     pub fired: bool,
+    pub audio: Option<AudioResponse>,
+    /// Current audio gain on `rate` (1 without audio).
+    pub gain: f32,
 }
 
 pub(crate) fn emitter(e: &Emitter) -> (EmitterRt, Option<String>) {
@@ -88,6 +150,8 @@ pub(crate) fn emitter(e: &Emitter) -> (EmitterRt, Option<String>) {
             .then(|| cp(p, "controlpoint", 0)),
         accum: 0.0,
         fired: false,
+        audio: audio_response(p),
+        gain: 1.0,
     };
     (rt, unknown)
 }

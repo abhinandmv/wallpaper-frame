@@ -36,7 +36,8 @@ pub struct ParticleRequest<'a> {
     pub time: f32,
     pub dt: f32,
     pub user: &'a wf_scene::UserValues,
-    /// Audio spectrum (64 left then 64 right bins) for audio-reactive systems.
+    /// Audio spectrum (64 left then 64 right bins); the built-in simulation feeds it to
+    /// `audioprocessing*` modules once the app has supplied audio.
     pub audio: &'a [f32; 128],
 }
 

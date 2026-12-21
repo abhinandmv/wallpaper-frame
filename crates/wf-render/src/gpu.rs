@@ -14,9 +14,15 @@ pub(crate) fn made<T>(v: Option<T>) -> Result<T, RenderError> {
 /// `WF_RENDER_WARP=1` forces WARP.
 pub fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext), RenderError> {
     let force_warp = std::env::var_os("WF_RENDER_WARP").is_some_and(|v| v == "1");
-    let kinds: &[D3D_DRIVER_TYPE] = if force_warp { &[D3D_DRIVER_TYPE_WARP] } else { &[D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] };
+    // hardware with video decode support first (for GPU video textures), then plain, then WARP
+    let video = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+    let kinds: &[(D3D_DRIVER_TYPE, D3D11_CREATE_DEVICE_FLAG)] = if force_warp {
+        &[(D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT)]
+    } else {
+        &[(D3D_DRIVER_TYPE_HARDWARE, video), (D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_BGRA_SUPPORT), (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT)]
+    };
     let mut last = None;
-    for &kind in kinds {
+    for &(kind, flags) in kinds {
         let (mut device, mut ctx) = (None, None);
         // SAFETY: out-pointers are valid `Option` slots that live across the call.
         let r = unsafe {
@@ -24,7 +30,7 @@ pub fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext), RenderErro
                 None,
                 kind,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                flags,
                 None,
                 D3D11_SDK_VERSION,
                 Some(&mut device),

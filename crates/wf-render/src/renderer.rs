@@ -46,11 +46,13 @@ pub struct LoadOptions {
     pub no_stock_assets: bool,
     /// Compiled shader cache; `None` uses wf-shader's default folder.
     pub shader_cache_dir: Option<PathBuf>,
+    /// Decode videos on the CPU even when the device can decode them.
+    pub software_video: bool,
 }
 
 impl Default for LoadOptions {
     fn default() -> Self {
-        LoadOptions { width: 1920, height: 1080, user_values: None, quality: Quality::Medium, assets_dir: None, no_stock_assets: false, shader_cache_dir: None }
+        LoadOptions { width: 1920, height: 1080, user_values: None, quality: Quality::Medium, assets_dir: None, no_stock_assets: false, shader_cache_dir: None, software_video: false }
     }
 }
 
@@ -89,7 +91,9 @@ pub struct LoadReport {
     pub models: usize,
     /// Textures playing video.
     pub videos: usize,
-    /// Puppets and models animated by the built-in skeleton player.
+    /// Of those, decoded on the GPU.
+    pub videos_hardware: usize,
+    /// Puppets and models animated by the built-in player (bones and/or blend shapes).
     pub skinned: usize,
     pub sounds: usize,
     pub lights: usize,
@@ -375,29 +379,83 @@ enum Content {
     Model { parts: Vec<(Mesh, Pass)>, model: Rc<wf_pkg::Model> },
 }
 
-/// Built-in skeletal animation for a puppet or model.
+/// Blend shapes of one mesh, applied on the CPU when their weights change.
+struct Morph {
+    base: Vec<Vertex>,
+    targets: Vec<Vec<[f32; 3]>>,
+    last: Vec<f32>,
+    scratch: Vec<Vertex>,
+}
+
+/// Built-in skeletal and blend-shape animation for a puppet or model.
 struct Skin {
     rig: wf_puppet::Rig,
     pose: wf_puppet::Pose,
     layers: Vec<wf_puppet::Layer>,
+    /// Has bones and skinned meshes (GPU skinning through `g_Bones`).
+    skinned: bool,
     /// Any clip animates bone opacity.
     alpha: bool,
+    /// Per mesh of the model: its blend shapes, if any.
+    morphs: Vec<Option<Morph>>,
 }
 
 impl Skin {
-    /// A skin when the model has bones and at least one skinned mesh.
+    /// A skin when the model has skinned meshes with bones, or blend shapes driven by clips.
     fn new(model: &wf_pkg::Model, layers: &[wf_scene::PuppetLayer]) -> Option<Skin> {
         let rig = wf_puppet::Rig::new(model);
-        if rig.bone_count() == 0 || !model.meshes.iter().any(wf_pkg::mdl::Mesh::is_skinned) {
+        let skinned = rig.bone_count() > 0 && model.meshes.iter().any(wf_pkg::mdl::Mesh::is_skinned);
+        let morphs: Vec<Option<Morph>> = model
+            .meshes
+            .iter()
+            .map(|m| {
+                (rig.morph_channels() > 0 && !m.morph_targets.is_empty()).then(|| Morph {
+                    base: mdl_vertices(m),
+                    targets: m.morph_targets.clone(),
+                    last: Vec::new(),
+                    scratch: Vec::new(),
+                })
+            })
+            .collect();
+        if !skinned && morphs.iter().all(Option::is_none) {
             return None;
         }
         let pose = wf_puppet::Pose::new(&rig);
-        let alpha = model.clips.iter().any(|c| !c.bone_alpha.is_empty());
-        Some(Skin { rig, pose, layers: layers.iter().map(wf_puppet::Layer::from).collect(), alpha })
+        let alpha = skinned && model.clips.iter().any(|c| !c.bone_alpha.is_empty());
+        Some(Skin { rig, pose, layers: layers.iter().map(wf_puppet::Layer::from).collect(), skinned, alpha, morphs })
+    }
+
+    /// Rewrites the vertex buffers of meshes whose blend-shape weights changed.
+    fn apply_morphs(&mut self, ctx: &ID3D11DeviceContext, meshes: &[&Mesh]) -> Result<(), RenderError> {
+        let weights = self.pose.morph_weights();
+        for (morph, mesh) in self.morphs.iter_mut().zip(meshes) {
+            let Some(m) = morph else { continue };
+            if m.last == weights {
+                continue;
+            }
+            m.last.clear();
+            m.last.extend_from_slice(weights);
+            m.scratch.clone_from(&m.base);
+            for (target, &w) in m.targets.iter().zip(weights) {
+                if w == 0.0 {
+                    continue;
+                }
+                for (v, d) in m.scratch.iter_mut().zip(target) {
+                    for k in 0..3 {
+                        v.position[k] += d[k] * w;
+                    }
+                }
+            }
+            gpu::write_buffer(ctx, &mesh.vb, as_bytes(&m.scratch))?;
+        }
+        Ok(())
     }
 
     /// Shader combos a skinned draw needs.
     fn combos(&self) -> Vec<(String, i64)> {
+        if !self.skinned {
+            return Vec::new();
+        }
         let mut c = vec![("SKINNING".to_owned(), 1), ("BONECOUNT".to_owned(), self.rig.bone_count().max(1) as i64)];
         if self.alpha {
             c.push(("SKINNING_ALPHA".to_owned(), 1));
@@ -421,6 +479,8 @@ fn bone_rows(m: &[f32; 16]) -> BoneMatrix {
 struct Drawable {
     node: usize,
     skin: Option<Skin>,
+    /// The video player behind the base texture, for script playback control.
+    video: Option<usize>,
     content: Content,
     base: Option<Pass>,
     effects: Vec<EffectRun>,
@@ -471,6 +531,9 @@ pub struct SceneRenderer {
     scene: Scene,
     user: UserValues,
     quality: Quality,
+    software_video: bool,
+    /// Converts hardware-decoded video frames to RGBA.
+    nv12: Option<Pass>,
     nodes: Vec<NodeState>,
     drawables: Vec<Drawable>,
     textures: HashMap<String, Option<Rc<GpuTexture>>>,
@@ -506,6 +569,8 @@ pub struct SceneRenderer {
     cursor_last: [f32; 2],
     cursor_smooth: [f32; 2],
     audio: [f32; 128],
+    /// The app has supplied audio at least once (audio-reactive particles start listening).
+    audio_fed: bool,
     particles: Option<Box<dyn ParticleSimulator>>,
     poser: Option<Box<dyn Poser>>,
     bones: Vec<BoneMatrix>,
@@ -581,6 +646,8 @@ impl SceneRenderer {
             scene,
             user,
             quality: options.quality,
+            software_video: options.software_video,
+            nv12: None,
             nodes: Vec::new(),
             drawables: Vec::new(),
             textures: HashMap::new(),
@@ -606,6 +673,7 @@ impl SceneRenderer {
             cursor_last: [0.5; 2],
             cursor_smooth: [0.5; 2],
             audio: [0.0; 128],
+            audio_fed: false,
             particles: None,
             poser: None,
             bones: Vec::new(),
@@ -724,10 +792,11 @@ impl SceneRenderer {
         let found = candidates.iter().find_map(|c| self.assets.read_in(prefixes, c));
         let t = match found {
             Some((path, bytes)) if let Some(mp4) = video_payload(&bytes) => {
-                match crate::video::VideoPlayer::open(&self.device, &self.ctx, &mp4) {
+                match crate::video::VideoPlayer::open(&self.device, &self.ctx, &mp4, self.software_video) {
                     Ok(v) => {
+                        self.report.videos_hardware += usize::from(v.is_hardware());
                         let (w, h) = v.size();
-                        let t = GpuTexture { pages: vec![v.tex.clone()], format_id: 0, texture_size: (w, h), image_size: (w, h), sprites: None, clamp: false, nearest: false };
+                        let t = GpuTexture { pages: vec![v.tex.clone()], format_id: 0, texture_size: (w, h), image_size: (w, h), sprites: None, clamp: false, nearest: false, video: Some(self.videos.len()) };
                         self.videos.push(v);
                         self.report.videos += 1;
                         Some(Rc::new(t))
@@ -928,8 +997,10 @@ impl SceneRenderer {
         if skin.is_some() {
             self.report.skinned += 1;
         }
+        let video = tex0.as_ref().and_then(|t| t.video);
         Ok(Drawable {
             node: i,
+            video,
             skin,
             content: Content::Image { passthrough, fullscreen: desc.fullscreen, meshes, puppet },
             base: Some(base),
@@ -950,6 +1021,7 @@ impl SceneRenderer {
         let base = self.builtin("wf/compose", builtin::MVP_VS, builtin::COMPOSE_FS, &[], Blend::from_material(if t.blend_mode == 0 { "translucent" } else { "additive" }))?;
         Ok(Drawable {
             node: i,
+            video: None,
             skin: None,
             content: Content::Text { node: Box::new(t.clone()), style: None },
             base: Some(base),
@@ -1000,6 +1072,7 @@ impl SceneRenderer {
         let base = runs.first().map(|r| Pass::new(r.pass.program.clone(), r.pass.blend));
         Ok(Drawable {
             node: i,
+            video: None,
             skin: None,
             content: Content::Particles(Box::new(ParticleState { preset: preset.to_owned(), definition, sim: Some(sim), runs })),
             base,
@@ -1109,6 +1182,7 @@ impl SceneRenderer {
         }
         Ok(Drawable {
             node: i,
+            video: None,
             skin,
             content: Content::Model { parts, model: Rc::new(model) },
             base: None,
@@ -1550,13 +1624,23 @@ impl SceneRenderer {
         }
         if let Some(a) = inputs.audio {
             self.audio = *a;
+            self.audio_fed = true;
         }
         self.run_scripts(dt, inputs);
         self.evaluate();
         self.step_particles(dt);
-        for v in &mut self.videos {
-            if let Err(e) = v.advance(&self.ctx, dt) {
-                self.report.warnings.push(e.to_string());
+        for (i, v) in self.videos.iter_mut().enumerate() {
+            match v.advance(&self.ctx, dt) {
+                Ok(true) => {
+                    // run scripts' `addEndedCallback` handlers for layers showing this video
+                    if let Some(h) = &mut self.scripts {
+                        for d in self.drawables.iter().filter(|d| d.video == Some(i)) {
+                            h.notify_video_ended(&self.nodes[d.node].name);
+                        }
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => self.report.warnings.push(e.to_string()),
             }
         }
     }
@@ -1617,9 +1701,19 @@ impl SceneRenderer {
             }
         }
         for (name, st) in changes {
-            for n in self.nodes.iter_mut().filter(|n| n.name == name) {
+            for (ni, n) in self.nodes.iter_mut().enumerate().filter(|(_, n)| n.name == name) {
                 let before = n.script_seen.take().unwrap_or_default();
                 n.layer_override.merge(&before, &st);
+                // video control: getVideoTexture().play / pause / stop / setCurrentTime
+                for v in self.drawables.iter().filter(|d| d.node == ni).filter_map(|d| d.video) {
+                    let Some(player) = self.videos.get_mut(v) else { continue };
+                    player.playing = st.playing;
+                    if let Some(t) = st.video_time.filter(|_| st.video_time != before.video_time)
+                        && let Err(e) = player.seek(&self.ctx, t)
+                    {
+                        self.report.warnings.push(e.to_string());
+                    }
+                }
                 n.script_seen = Some(st.clone());
             }
         }
@@ -1804,8 +1898,15 @@ impl SceneRenderer {
             }
             let Some(sim) = p.sim.as_mut() else { continue };
             sim.set_cursor(Some(xform(&world.inverse(), cursor, 1.0)));
-            if dt > 0.0 {
-                sim.step(dt);
+            if self.audio_fed {
+                sim.set_audio(&self.audio[..64], &self.audio[64..]);
+            }
+            // the simulation caps one step at a quarter second: split long frames
+            let mut left = dt;
+            while left > 0.0 {
+                let step = left.min(0.25);
+                sim.step(step);
+                left -= step;
             }
             fill_runs(sim, &mut p.runs, &mut 0, &world, scale, eye);
         }
@@ -1858,6 +1959,9 @@ impl SceneRenderer {
         let (w, h) = self.size;
         let lights = self.lights();
         let canvas = self.canvas.take().expect("ensured");
+        if let Err(e) = self.convert_videos(&canvas) {
+            self.report.warnings.push(e.to_string());
+        }
         let clear = if self.scene.general.clear_enabled { self.scene.general.clear_color.color(&self.user).unwrap_or([0.0; 3]) } else { [0.0; 3] };
         // SAFETY: live views owned by the canvas.
         unsafe {
@@ -1885,6 +1989,38 @@ impl SceneRenderer {
         self.canvas = Some(canvas);
         self.frames += 1;
         result
+    }
+
+    /// Turns newly decoded hardware video frames (NV12) into the RGBA textures layers sample.
+    fn convert_videos(&mut self, canvas: &Canvas) -> Result<(), RenderError> {
+        if !self.videos.iter().any(|v| v.planes().is_some()) {
+            return Ok(());
+        }
+        if self.nv12.is_none() {
+            self.nv12 = Some(self.builtin("wf/nv12", builtin::MVP_VS, builtin::NV12_FS, &[], Blend::Opaque)?);
+        }
+        let mut pass = self.nv12.take().expect("built above");
+        let mut done = Vec::new();
+        let r = (|| {
+            let f = self.frame_context(canvas);
+            for (i, v) in self.videos.iter().enumerate() {
+                let Some(planes) = v.planes() else { continue };
+                pass.textures[0] = Some(TexRef::Asset(planes[0].clone()));
+                pass.textures[1] = Some(TexRef::Asset(planes[1].clone()));
+                // the NV12 texture may be a pixel larger (even size) than the picture
+                let (pw, ph) = (planes[0].texture_size.0 as f32, planes[0].texture_size.1 as f32);
+                let (vw, vh) = v.size();
+                let extra = [("g_WfUvScale", vec![vw as f32 / pw, vh as f32 / ph]), ("g_WfYuv", v.yuv().to_vec())];
+                draw(&mut pass, &f, &Output::of(&v.tex), &self.fullscreen, &DrawArgs { mvp: Some(Mat4::IDENTITY), extra: &extra, ..Default::default() })?;
+                done.push(i);
+            }
+            Ok(())
+        })();
+        self.nv12 = Some(pass);
+        for i in done {
+            self.videos[i].converted();
+        }
+        r
     }
 
     fn wants_bloom(&self) -> bool {
@@ -1946,6 +2082,10 @@ impl SceneRenderer {
         match &mut d.content {
             Content::Model { parts, model } => {
                 let (bones, alpha) = self.pose(d.skin.as_mut(), node_id, model);
+                if let Some(skin) = d.skin.as_mut() {
+                    let meshes: Vec<&Mesh> = parts.iter().map(|(m, _)| m).collect();
+                    skin.apply_morphs(&self.ctx, &meshes)?;
+                }
                 let extra = [("g_BonesAlpha", alpha)];
                 let mut f = self.frame_context(canvas);
                 f.lights = lights;
@@ -1985,6 +2125,10 @@ impl SceneRenderer {
             None => (Vec::new(), Vec::new()),
         };
         let bone_extra = [("g_BonesAlpha", bone_alpha)];
+        if let Some(skin) = d.skin.as_mut() {
+            let meshes: Vec<&Mesh> = puppet_meshes.iter().collect();
+            skin.apply_morphs(&self.ctx, &meshes)?;
+        }
         let size = d.size;
         let [ow, oh] = self.ortho_size();
         // quads are unit-sized: scale them to the layer; puppets are already in pixels
@@ -2160,7 +2304,23 @@ fn video_payload(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn mdl_mesh(device: &ID3D11Device, m: &wf_pkg::mdl::Mesh) -> Result<Mesh, RenderError> {
-    let verts: Vec<Vertex> = m
+    let verts = mdl_vertices(m);
+    if verts.is_empty() || m.indices.is_empty() {
+        return Err(RenderError::Asset("empty mesh".into()));
+    }
+    if m.morph_targets.is_empty() {
+        return Mesh::new(device, &verts, &m.indices);
+    }
+    // blend shapes rewrite the vertices: keep them in a CPU-writable buffer
+    Ok(Mesh {
+        vb: buffer(device, as_bytes(&verts), D3D11_BIND_VERTEX_BUFFER, true)?,
+        ib: buffer(device, as_bytes(&m.indices), D3D11_BIND_INDEX_BUFFER, false)?,
+        count: m.indices.len() as u32,
+    })
+}
+
+fn mdl_vertices(m: &wf_pkg::mdl::Mesh) -> Vec<Vertex> {
+    m
         .vertices
         .iter()
         .map(|v| Vertex {
@@ -2171,9 +2331,5 @@ fn mdl_mesh(device: &ID3D11Device, m: &wf_pkg::mdl::Mesh) -> Result<Mesh, Render
             bones: v.bones,
             weights: v.weights,
         })
-        .collect();
-    if verts.is_empty() || m.indices.is_empty() {
-        return Err(RenderError::Asset("empty mesh".into()));
-    }
-    Mesh::new(device, &verts, &m.indices)
+        .collect()
 }
