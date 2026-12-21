@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wallpaper frame: live wallpapers for Windows</title>
+<meta name="description" content="Free, open-source live wallpapers for Windows. Videos, images, GIFs, web pages and Wallpaper Engine scenes, light on your PC.">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<style>
+  :root {
+    --bg: #0e0f13; --surface: #16171d; --raised: #1e2028; --border: #2c2f39;
+    --text: #f1f2f4; --muted: #a3a8b4; --accent: #6ea8ff;
+    --indigo: #241a66; --violet: #5b3bd6; --teal: #16c2b2; --sun: #ffd36e;
+    --radius: 14px;
+    --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 var(--font); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; }
+  .wrap { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
+
+  /* top bar */
+  nav.top { position: sticky; top: 0; z-index: 10; backdrop-filter: blur(14px); background: rgba(14, 15, 19, .72); border-bottom: 1px solid rgba(255,255,255,.06); }
+  nav.top .wrap { display: flex; align-items: center; gap: 28px; height: 64px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; text-decoration: none; letter-spacing: .2px; }
+  .brand img { width: 30px; height: 30px; }
+  nav.top .links { display: flex; gap: 22px; margin-left: auto; font-size: 15px; }
+  nav.top .links a { color: var(--muted); text-decoration: none; }
+  nav.top .links a:hover { color: var(--text); }
+  nav.top .links a.btn.primary { color: #fff; }
+  .btn { display: inline-flex; align-items: center; gap: 10px; padding: 12px 20px; border-radius: 10px; font-weight: 600; text-decoration: none; border: 1px solid var(--border); background: var(--raised); transition: transform .15s, background .15s, border-color .15s; }
+  .btn:hover { transform: translateY(-1px); border-color: #444857; }
+  .btn.primary { background: linear-gradient(135deg, var(--violet), var(--teal)); border-color: transparent; color: #fff; box-shadow: 0 10px 30px rgba(91, 59, 214, .35); }
+  .btn.primary:hover { box-shadow: 0 14px 40px rgba(22, 194, 178, .35); }
+  .btn.small { padding: 8px 14px; font-size: 14px; }
+  .btn svg { width: 18px; height: 18px; }
+
+  /* hero */
+  header.hero { position: relative; overflow: hidden; padding: 72px 0 96px; }
+  header.hero::before { content: ""; position: absolute; inset: -40% -10% auto; height: 120%; background:
+      radial-gradient(40% 50% at 20% 30%, rgba(91, 59, 214, .35), transparent 70%),
+      radial-gradient(35% 45% at 85% 20%, rgba(22, 194, 178, .22), transparent 70%); pointer-events: none; }
+  .hero .wrap { position: relative; display: grid; grid-template-columns: 1fr 1.15fr; gap: 56px; align-items: center; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border: 1px solid var(--border); border-radius: 999px; font-size: 13px; color: var(--muted); background: rgba(255,255,255,.03); }
+  .eyebrow b { color: var(--teal); font-weight: 600; }
+  h1 { font: 700 clamp(40px, 5.4vw, 64px)/1.05 var(--display); letter-spacing: -1.5px; margin: 18px 0 18px; }
+  h1 .grad { background: linear-gradient(100deg, #9d86ff, var(--teal) 60%, var(--sun)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lead { font-size: 19px; color: var(--muted); max-width: 520px; margin: 0 0 30px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .cta-note { margin-top: 14px; font-size: 13px; color: var(--muted); }
+
+  /* the live desktop mock */
+  .screen { position: relative; aspect-ratio: 16 / 10; border-radius: 18px; padding: 10px; background: linear-gradient(160deg, #2a2d38, #15161c); box-shadow: 0 40px 90px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.06); }
+  .scene { position: relative; width: 100%; height: 100%; border-radius: 10px; overflow: hidden; background: linear-gradient(180deg, #1a1352, #4a33c4 55%, #8a6cf6); animation: sky 18s ease-in-out infinite alternate; }
+  @keyframes sky { to { filter: hue-rotate(28deg) saturate(1.15); } }
+  .scene .sun { position: absolute; width: 13%; aspect-ratio: 1; left: 68%; top: 18%; border-radius: 50%; background: radial-gradient(circle, #fff3c4, var(--sun) 55%, rgba(255,211,110,0) 72%); filter: blur(.3px); animation: sun 9s ease-in-out infinite alternate; }
+  @keyframes sun { to { transform: translateY(14%) scale(1.06); } }
+  .scene .stars i { position: absolute; width: 2px; height: 2px; border-radius: 50%; background: #fff; opacity: .7; animation: twinkle 3s ease-in-out infinite; }
+  @keyframes twinkle { 50% { opacity: .15; } }
+  .scene svg.hills { position: absolute; left: 0; bottom: 0; width: 200%; height: 62%; animation: drift 26s linear infinite; }
+  .scene svg.hills.front { height: 42%; animation-duration: 16s; }
+  @keyframes drift { to { transform: translateX(-50%); } }
+  .scene .flake { position: absolute; top: -4%; width: 5px; height: 5px; border-radius: 50%; background: rgba(255,255,255,.85); animation: fall linear infinite; }
+  @keyframes fall { to { transform: translate(-40px, 640px); } }
+  .taskbar { position: absolute; left: 10px; right: 10px; bottom: 10px; height: 8%; border-radius: 0 0 10px 10px; background: rgba(18, 18, 26, .72); backdrop-filter: blur(8px); display: flex; justify-content: center; align-items: center; gap: 2%; }
+  .taskbar i { width: 3.2%; aspect-ratio: 1; border-radius: 5px; background: rgba(255,255,255,.18); }
+  .taskbar i.me { background: url(logo.svg) center / cover; }
+
+  /* floating manager window */
+  .mgr { position: absolute; width: 54%; right: -18px; bottom: -16%; border-radius: 12px; overflow: hidden; background: #111215; border: 1px solid #2d2f37; box-shadow: 0 30px 70px rgba(0,0,0,.6); font-size: 11px; }
+  .mgr .bar { height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 10px; background: #191a1e; color: #cfd2d8; font-size: 11px; border-bottom: 1px solid #26282e; }
+  .mgr .bar img { width: 14px; height: 14px; }
+  .mgr .body { display: grid; grid-template-columns: 30% 1fr; min-height: 190px; }
+  .mgr .side { padding: 10px 8px; border-right: 1px solid #23252a; color: #a8acb5; }
+  .mgr .side div { padding: 5px 8px; border-radius: 6px; }
+  .mgr .side .on { background: #23252a; color: #f1f2f4; }
+  .mgr .main { padding: 10px; }
+  .mgr .main h4 { margin: 0 0 8px; font-size: 13px; }
+  .mgr .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+  .mgr .card { border-radius: 7px; overflow: hidden; background: #191a1e; border: 1px solid #26282e; }
+  .mgr .card .th { aspect-ratio: 16 / 10; }
+  .mgr .card .t { padding: 4px 6px; color: #d6d8de; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .th.a { background: linear-gradient(160deg, #2b1f7a, #7a5cf0 60%, #8af3e4); }
+  .th.b { background: linear-gradient(160deg, #0f3b4f, #16c2b2 70%, #ffd36e); }
+  .th.c { background: linear-gradient(160deg, #3a1230, #d64f7a 60%, #ffd36e); }
+  .th.d { background: linear-gradient(160deg, #101a3a, #3b6fd6 60%, #b7e3ff); }
+  .th.e { background: linear-gradient(160deg, #1d2b12, #4fa84a 60%, #e8f7a0); }
+  .th.f { background: linear-gradient(160deg, #2a1650, #9d5cf0 55%, #ff9ad5); }
+  .mgr .tag { display: inline-block; margin: 0 0 0 6px; padding: 1px 6px; border-radius: 999px; background: rgba(110,168,255,.2); color: #9fc3ff; font-size: 9px; }
+
+  /* sections */
+  section { padding: 88px 0; }
+  section.alt { background: linear-gradient(180deg, rgba(255,255,255,.015), rgba(255,255,255,0)); border-top: 1px solid rgba(255,255,255,.05); }
+  .kicker { color: var(--teal); font-weight: 600; font-size: 14px; letter-spacing: .6px; text-transform: uppercase; }
+  h2 { font: 700 clamp(30px, 3.6vw, 42px)/1.15 var(--display); letter-spacing: -.8px; margin: 10px 0 14px; }
+  .sub { color: var(--muted); font-size: 18px; max-width: 640px; margin: 0 0 44px; }
+  .center { text-align: center; } .center .sub { margin-left: auto; margin-right: auto; }
+
+  .features { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+  .feature { padding: 22px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--border); transition: border-color .2s, transform .2s; }
+  .feature:hover { border-color: #3d4150; transform: translateY(-2px); }
+  .feature .ic { width: 42px; height: 42px; border-radius: 11px; display: grid; place-items: center; margin-bottom: 14px; background: linear-gradient(135deg, rgba(91,59,214,.35), rgba(22,194,178,.25)); border: 1px solid rgba(255,255,255,.08); }
+  .feature .ic svg { width: 22px; height: 22px; stroke: #e6e1ff; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .feature h3 { margin: 0 0 6px; font-size: 17px; }
+  .feature p { margin: 0; color: var(--muted); font-size: 14.5px; }
+
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: center; }
+  .checks { list-style: none; padding: 0; margin: 22px 0 0; display: grid; gap: 12px; }
+  .checks li { display: flex; gap: 12px; color: var(--muted); }
+  .checks li::before { content: ""; flex: none; width: 20px; height: 20px; margin-top: 3px; border-radius: 6px; background: linear-gradient(135deg, var(--violet), var(--teal)) center / cover; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect width='20' height='20' rx='6'/%3E%3C/svg%3E"); }
+  .checks b { color: var(--text); font-weight: 600; }
+
+  .panel { border-radius: 16px; background: var(--surface); border: 1px solid var(--border); padding: 18px; box-shadow: 0 30px 70px rgba(0,0,0,.35); font-size: 13px; }
+  .panel .row { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .seg span { padding: 5px 12px; color: var(--muted); }
+  .seg span.on { background: var(--raised); color: var(--text); }
+  .panel .grow { margin-left: auto; }
+  .mini { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .mini .card { border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--raised); position: relative; }
+  .mini .card .th { aspect-ratio: 16 / 10; }
+  .mini .card .t { padding: 7px 9px; display: flex; align-items: center; gap: 6px; }
+  .mini .card .box { position: absolute; top: 8px; left: 8px; width: 16px; height: 16px; border-radius: 4px; border: 2px solid rgba(255,255,255,.8); background: rgba(0,0,0,.25); }
+  .mini .card .box.on { background: var(--accent); border-color: var(--accent); }
+  .panel .btn.small { padding: 6px 11px; font-size: 12.5px; }
+  .mini .card .t { font-size: 12px; white-space: nowrap; overflow: hidden; }
+  .pill { flex: none; padding: 1px 8px; border-radius: 999px; font-size: 11px; background: rgba(22,194,178,.18); color: #7ff0e2; }
+  .pill.no { background: rgba(255,255,255,.07); color: var(--muted); }
+
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; counter-reset: s; }
+  .step { padding: 26px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--border); }
+  .step::before { counter-increment: s; content: counter(s); display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; margin-bottom: 14px; font-weight: 700; background: linear-gradient(135deg, var(--violet), var(--teal)); }
+  .step h3 { margin: 0 0 6px; font-size: 17px; } .step p { margin: 0; color: var(--muted); font-size: 14.5px; }
+
+  .download { position: relative; overflow: hidden; border-radius: 22px; padding: 56px; text-align: center; background:
+      radial-gradient(60% 120% at 0% 0%, rgba(91,59,214,.45), transparent 60%),
+      radial-gradient(60% 120% at 100% 100%, rgba(22,194,178,.32), transparent 60%), var(--surface); border: 1px solid var(--border); }
+  .download img { width: 72px; height: 72px; }
+  .download .cta { justify-content: center; margin-top: 26px; }
+  .download .fine { margin-top: 20px; font-size: 13px; color: var(--muted); }
+
+  .faq { max-width: 780px; margin: 0 auto; }
+  details { border-bottom: 1px solid var(--border); padding: 18px 4px; }
+  summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; justify-content: space-between; gap: 16px; }
+  summary::after { content: "+"; color: var(--muted); font-size: 20px; line-height: 1; }
+  details[open] summary::after { content: "–"; }
+  details p { color: var(--muted); margin: 10px 0 0; }
+
+  footer { border-top: 1px solid var(--border); padding: 32px 0 48px; color: var(--muted); font-size: 14px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; }
+  footer a { color: var(--muted); }
+
+  @media (max-width: 960px) {
+    .hero .wrap, .split { grid-template-columns: 1fr; }
+    .features { grid-template-columns: repeat(2, 1fr); }
+    .steps { grid-template-columns: 1fr; }
+    .mgr { position: relative; width: 100%; right: 0; bottom: 0; margin-top: 18px; }
+    nav.top .links a:not(.btn) { display: none; }
+  }
+  @media (max-width: 560px) { .features { grid-template-columns: 1fr; } .download { padding: 36px 20px; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<nav class="top" aria-label="Main">
+  <div class="wrap">
+    <a class="brand" href="#"><img src="logo.svg" alt="">wallpaper frame</a>
+    <div class="links">
+      <a href="#features">Features</a>
+      <a href="#workshop">Wallpaper Engine</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/abhinandmv/wallpaper-frame">GitHub</a>
+      <a class="btn small primary" href="#download">Download</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <div>
+      <span class="eyebrow"><b>New</b> Version 0.2.0 is out</span>
+      <h1>Your desktop,<br><span class="grad">brought to life.</span></h1>
+      <p class="lead">Free, open-source live wallpapers for Windows. Videos, GIFs, web pages and Wallpaper Engine scenes, light enough to leave running while you game.</p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/abhinandmv/wallpaper-frame/releases/latest/download/wallpaperframe_installer.exe">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg>
+          Download for Windows</a>
+        <a class="btn" href="https://github.com/abhinandmv/wallpaper-frame">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 00-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.26-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.6 9.6 0 015 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.39.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.93.36.31.68.92.68 1.85v2.75c0 .27.18.58.69.48A10 10 0 0012 2z"/></svg>
+          View on GitHub</a>
+      </div>
+      <div class="cta-note">Windows 10 and 11 · 64-bit · no admin rights needed · MIT or Apache-2.0</div>
+    </div>
+
+    <div class="screen" aria-label="A live wallpaper running on a Windows desktop">
+      <div class="scene" id="scene">
+        <div class="stars" id="stars"></div>
+        <div class="sun"></div>
+        <svg class="hills" viewBox="0 0 1200 300" preserveAspectRatio="none" aria-hidden="true">
+          <defs><linearGradient id="h1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8af3e4"/><stop offset="1" stop-color="#1fa4c8"/></linearGradient></defs>
+          <path d="M0 180 C100 90 220 90 300 150 S480 210 600 120 S800 60 900 150 S1100 200 1200 180 V300 H0Z" fill="url(#h1)" opacity=".92"/>
+        </svg>
+        <svg class="hills front" viewBox="0 0 1200 300" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 200 C150 140 260 190 360 210 S560 230 600 200 S760 140 900 200 S1080 240 1200 200 V300 H0Z" fill="#ffffff" fill-opacity=".9"/>
+        </svg>
+        <div id="flakes"></div>
+      </div>
+      <div class="taskbar" aria-hidden="true"><i></i><i></i><i class="me"></i><i></i><i></i></div>
+
+      <div class="mgr" aria-hidden="true">
+        <div class="bar"><img src="logo.svg" alt="">wallpaper frame</div>
+        <div class="body">
+          <div class="side"><div class="on">Library</div><div>Monitors</div><div>Playlists</div><div>Performance</div><div>Settings</div><div>Workshop</div></div>
+          <div class="main">
+            <h4>Library</h4>
+            <div class="grid">
+              <div class="card"><div class="th a"></div><div class="t">Night Hills <span class="tag">On screen</span></div></div>
+              <div class="card"><div class="th b"></div><div class="t">Lagoon</div></div>
+              <div class="card"><div class="th c"></div><div class="t">Ember Sky</div></div>
+              <div class="card"><div class="th d"></div><div class="t">Frost</div></div>
+              <div class="card"><div class="th e"></div><div class="t">Meadow</div></div>
+              <div class="card"><div class="th f"></div><div class="t">Neon Dusk</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section id="features" class="alt">
+  <div class="wrap center">
+    <div class="kicker">Features</div>
+    <h2>Everything a wallpaper app should do</h2>
+    <p class="sub">And nothing it shouldn't: no accounts, no ads, no tracking.</p>
+  </div>
+  <div class="wrap features">
+    <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M10 9l4 2-4 2z"/></svg></div><h3>Any wallpaper</h3><p>Videos, images, GIFs, web pages, apps, Live2D models and Wallpaper Engine scenes.</p></div>
+    <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg></div><h3>Light on your PC</h3><p>Written in Rust with hardware video decoding. Pauses itself when a game goes fullscreen.</p></div>
+    <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="9" height="7" rx="1.5"/><rect x="13" y="5" width="9" height="7" rx="1.5"/><path d="M6 16h1M17 16h1M4 19h16"/></svg></div><h3>Every monitor</h3><p>One wallpaper stretched across your screens, or a different one on each.</p></div>
+    <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><circle cx="8" cy="17" r="3"/><circle cx="18" cy="15" r="3"/><path d="M11 17V5l10-2v12"/></svg></div><h3>Music and clocks</h3><p>Scenes react to your music and show what's playing, the time and the date.</p></div>
+    <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/><circle cx="18" cy="16" r="3"/></svg></div><h3>Playlists</h3><p>Rotate wallpapers on a timer or shuffle through a whole folder.</p></div>
+    <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><path d="M3 7l9-4 9 4-9 4z"/><path d="M3 7v10l9 4 9-4V7"/></svg></div><h3>Wallpaper Engine</h3><p>Plays your Workshop scenes and videos, and can keep its own copies of them.</p></div>
+    <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 100 18 9 9 0 000-18z"/><path d="M12 7v5l3 2"/></svg></div><h3>Speed control</h3><p>Slow a wallpaper down, or speed it up, on its own or all at once.</p></div>
+    <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg></div><h3>Yours to keep</h3><p>Free and open source under MIT or Apache-2.0. Your files stay on your PC.</p></div>
+  </div>
+</section>
+
+<section id="workshop">
+  <div class="wrap split">
+    <div>
+      <div class="kicker">Wallpaper Engine</div>
+      <h2>Bring your Workshop library along</h2>
+      <p class="sub" style="margin-bottom:0">If you own Wallpaper Engine, wallpaper frame finds your subscribed wallpapers and plays them, including scenes.</p>
+      <ul class="checks">
+        <li><span><b>Copy all, or pick a few.</b> Keep your favourite Workshop wallpapers in wallpaper frame's own folder.</span></li>
+        <li><span><b>Works after you uninstall.</b> Copied wallpapers keep playing even without Wallpaper Engine.</span></li>
+        <li><span><b>See what's copied.</b> Filter by All, Copied and Not copied at a glance.</span></li>
+      </ul>
+    </div>
+    <div class="panel" aria-hidden="true">
+      <div class="row"><b style="font-size:15px">Workshop</b><div class="seg grow"><span class="on">Installed</span><span>Browse</span></div></div>
+      <div class="row"><div class="seg"><span>All (6)</span><span>Copied (4)</span><span class="on">Not copied (2)</span></div><span class="grow"></span><span class="btn small">Copy selected (1)</span><span class="btn small primary">Copy all (2)</span></div>
+      <div class="mini">
+        <div class="card"><span class="box on"></span><div class="th b"></div><div class="t">Lagoon <span class="pill no">Not copied</span></div></div>
+        <div class="card"><span class="box"></span><div class="th f"></div><div class="t">Neon <span class="pill no">Not copied</span></div></div>
+        <div class="card"><div class="th a"></div><div class="t">Night Hills <span class="pill">Copied</span></div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="alt">
+  <div class="wrap center">
+    <div class="kicker">Get started</div>
+    <h2>Up and running in a minute</h2>
+    <p class="sub">No account, no setup wizard full of offers.</p>
+  </div>
+  <div class="wrap steps">
+    <div class="step"><h3>Install</h3><p>Run the installer and click Install. It sets up for your user only, so it never asks for admin rights.</p></div>
+    <div class="step"><h3>Add wallpapers</h3><p>Drop in videos, pictures or GIFs, or copy your Wallpaper Engine wallpapers across.</p></div>
+    <div class="step"><h3>Pick one</h3><p>Click a wallpaper in the Library and it's on your desktop. Change speed, sound and fit any time.</p></div>
+  </div>
+</section>
+
+<section id="download">
+  <div class="wrap">
+    <div class="download">
+      <img src="logo.svg" alt="">
+      <h2>Download wallpaper frame</h2>
+      <p class="sub" style="margin:0 auto">Version 0.2.0 for Windows 10 and 11 (64-bit).</p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/abhinandmv/wallpaper-frame/releases/latest/download/wallpaperframe_installer.exe">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg>
+          Installer (.exe)</a>
+        <a class="btn" href="https://github.com/abhinandmv/wallpaper-frame/releases/latest/download/wallpaper-frame-0.2.0-win64.zip">Portable (.zip)</a>
+      </div>
+      <div class="fine">Checksums are listed on the <a href="https://github.com/abhinandmv/wallpaper-frame/releases/latest">release page</a>.</div>
+    </div>
+  </div>
+</section>
+
+<section id="faq" class="alt">
+  <div class="wrap center"><div class="kicker">FAQ</div><h2>Questions</h2></div>
+  <div class="wrap faq">
+    <details><summary>Windows says "Windows protected your PC". Is it safe?</summary><p>The installer isn't code-signed yet, so SmartScreen doesn't recognise it. Click <b>More info</b>, then <b>Run anyway</b>. The source code is public on GitHub if you'd like to check it, or build it yourself.</p></details>
+    <details><summary>Do I need Wallpaper Engine?</summary><p>No. Videos, pictures, GIFs, web pages and Live2D models work on their own. Wallpaper Engine is only needed for its Workshop wallpapers and scenes, and once you've copied those into wallpaper frame they keep working without it.</p></details>
+    <details><summary>Will it slow down my games?</summary><p>It pauses wallpapers when a fullscreen app or game is in front, and you can cap the frame rate or pick a lower quality preset in Settings.</p></details>
+    <details><summary>Where are my wallpapers kept?</summary><p>In a <b>wallpapers</b> folder next to the app. You can choose a different folder in Settings. Uninstalling keeps it unless you ask to remove it, and even then it goes to the Recycle Bin.</p></details>
+    <details><summary>How do I uninstall it?</summary><p>Open <b>Settings &gt; Apps &gt; Installed apps</b>, find wallpaper frame and choose Uninstall.</p></details>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="#"><img src="logo.svg" alt="">wallpaper frame</a>
+    <span>Free and open source under MIT or Apache-2.0 · <a href="https://github.com/abhinandmv/wallpaper-frame">GitHub</a> · <a href="https://github.com/abhinandmv/wallpaper-frame/issues">Report a problem</a></span>
+  </div>
+</footer>
+
+<script>
+  // stars and snow for the live wallpaper demo
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const stars = document.getElementById('stars');
+  for (let i = 0; i < 40; i++) {
+    const s = document.createElement('i');
+    s.style.cssText = `left:${rnd(0, 100)}%;top:${rnd(0, 45)}%;animation-delay:${rnd(0, 3)}s`;
+    stars.appendChild(s);
+  }
+  const flakes = document.getElementById('flakes');
+  for (let i = 0; i < 26; i++) {
+    const f = document.createElement('span');
+    f.className = 'flake';
+    const size = rnd(2, 5);
+    f.style.cssText = `left:${rnd(0, 105)}%;width:${size}px;height:${size}px;opacity:${rnd(.4, .9)};animation-duration:${rnd(7, 14)}s;animation-delay:-${rnd(0, 14)}s`;
+    flakes.appendChild(f);
+  }
+</script>
+</body>
+</html>
