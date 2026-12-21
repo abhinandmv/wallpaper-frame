@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 miniz_oxide = "0.8"
+wf-installer = { path = "../wf-installer" }
 wf-update = { path = "../wf-update" }
 
 [dev-dependencies]

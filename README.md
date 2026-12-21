@@ -144,9 +144,16 @@ To build:
 
 ### Download
 
-Portable builds will be attached to
-[GitHub Releases](https://github.com/abhinandmv/wallpaper-frame/releases) once a release is
-published. Unzip and run `wallpaper-frame.exe`.
+Get the latest version from
+[GitHub Releases](https://github.com/abhinandmv/wallpaper-frame/releases):
+
+- **`wallpaperframe_installer.exe`** (recommended): run it and click **Yes**. It installs for
+  your Windows user only (no administrator rights) into
+  `%LOCALAPPDATA%\Programs\wallpaper frame`, adds **wallpaper frame** to the Start menu
+  (and the desktop if you like), and lists it under **Settings > Apps > Installed apps**, where
+  you can uninstall it. Running a newer installer updates an existing install in place.
+- **`wallpaper-frame-X.Y.Z-win64.zip`** (portable): unzip anywhere and run
+  `wallpaper-frame.exe`. Nothing is installed; delete the folder to remove it.
 
 ### Build from source
 
@@ -303,7 +310,8 @@ remembered and replayed to every new worker, so a restart is invisible.
 | `wf-pkg` | Readers for scene assets: .pkg archives, .tex textures, .mdl models |
 | `wf-puppet` | Skeletal animation: pose sampling, layer blending, skinning palettes, morph weights |
 | `wf-quality` | Quality presets, Auto mode, frame-time governor, GPU choice and monitor info |
-| `wf-release` | Release packaging: portable zip, SHA256SUMS, Ed25519 signature, verification, notes |
+| `wf-installer` | One-file per-user installer and uninstaller: Start menu shortcut, Installed apps entry |
+| `wf-release` | Release packaging: portable zip, installer, SHA256SUMS, Ed25519 signature, verification, notes |
 | `wf-render` | Direct3D 11 scene renderer: layers, effects, text, models and offscreen capture |
 | `wf-scene` | Typed model of scene descriptions: scene.json, materials, effects, particles, timelines |
 | `wf-script` | SceneScript runtime: sandboxed QuickJS with time and memory budgets |
@@ -348,7 +356,8 @@ cargo release-pack verify dist\wallpaper-frame-X.Y.Z-win64.zip
 cargo release-pack notes  [--since TAG]
 ```
 
-- `build` makes `dist\wallpaper-frame-X.Y.Z-win64.zip` and `SHA256SUMS`.
+- `build` makes `dist\wallpaper-frame-X.Y.Z-win64.zip`, `dist\wallpaperframe_installer.exe`
+  (the `wf-installer` program with that zip attached) and `SHA256SUMS` for both.
 - `sign` writes the Ed25519 `.sig` with a private key (32 raw bytes or 64 hex characters). The
   key must live outside any git checkout; the tool refuses one inside.
 - The app only trusts releases signed by `RELEASE_PUBLIC_KEY` in `crates/wf-update/src/lib.rs`.

@@ -195,10 +195,10 @@ fn build(root: &Path, out: &Path, target: &Path, v: &Version, allow_dirty: bool)
     check_tree(git(root, &["status", "--porcelain"]), allow_dirty)?;
 
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    println!("building release binaries (cargo build --release -p wallpaper-frame -p wf-cli)...");
+    println!("building release binaries (cargo build --release -p wallpaper-frame -p wf-cli -p wf-installer)...");
     let ok = Command::new(cargo)
         .current_dir(root)
-        .args(["build", "--release", "-p", "wallpaper-frame", "-p", "wf-cli", "--target-dir"])
+        .args(["build", "--release", "-p", "wallpaper-frame", "-p", "wf-cli", "-p", "wf-installer", "--target-dir"])
         .arg(target) // explicit, so a CARGO_TARGET_DIR in the environment is not picked up
         .status()?
         .success();
@@ -242,7 +242,12 @@ fn build(root: &Path, out: &Path, target: &Path, v: &Version, allow_dirty: bool)
     fs::write(&zip, write_zip(&entries)?)?;
     let _ = fs::remove_file(sig_path(&zip)); // a signature from an earlier build no longer matches
     let hash = wf_update::sha256_file(&zip)?;
-    fs::write(out.join("SHA256SUMS"), sums_line(&hash, &zip_name(v)))?;
+    // the one-file installer: the installer program with this zip attached
+    let installer = out.join(INSTALLER);
+    let stub = fs::read(bin.join(INSTALLER)).map_err(|e| format!("{INSTALLER}: {e}"))?;
+    fs::write(&installer, wf_installer::payload::attach(&stub, &fs::read(&zip)?))?;
+    let installer_hash = wf_update::sha256_file(&installer)?;
+    fs::write(out.join("SHA256SUMS"), sums_line(&hash, &zip_name(v)) + &sums_line(&installer_hash, INSTALLER))?;
     match notes(root, None) {
         Ok(n) => fs::write(out.join("notes.md"), n)?,
         Err(e) => eprintln!("warning: no release notes written: {e}"),
@@ -254,6 +259,7 @@ fn build(root: &Path, out: &Path, target: &Path, v: &Version, allow_dirty: bool)
     }
     println!("zip     {}  ({} bytes)", zip.display(), fs::metadata(&zip)?.len());
     println!("sha256  {hash}");
+    println!("setup   {}  ({} bytes)", installer.display(), fs::metadata(&installer)?.len());
     println!("notes   {}", out.join("notes.md").display());
     println!("next:   cargo release-pack sign --key <private key file outside the repo>");
     Ok(())
@@ -264,6 +270,9 @@ fn sig_path(zip: &Path) -> PathBuf {
     s.push(".sig");
     PathBuf::from(s)
 }
+
+/// File name of the one-file installer (also the installer crate's binary name).
+const INSTALLER: &str = "wallpaperframe_installer.exe";
 
 fn sums_line(hash: &str, name: &str) -> String {
     format!("{hash}  {name}\n")
@@ -415,7 +424,8 @@ fn sign(out: &Path, v: &Version, key: &Path) -> Res<()> {
 fn gh_command(out: &Path, v: &Version) -> String {
     let zip = out.join(zip_name(v));
     format!(
-        "gh release create v{v} \"{}\" \"{}\" \"{}\" --title \"wallpaper frame {v}\" --notes-file \"{}\"{}",
+        "gh release create v{v} \"{}\" \"{}\" \"{}\" \"{}\" --title \"wallpaper frame {v}\" --notes-file \"{}\"{}",
+        out.join(INSTALLER).display(),
         zip.display(),
         sig_path(&zip).display(),
         out.join("SHA256SUMS").display(),

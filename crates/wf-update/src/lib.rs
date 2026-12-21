@@ -27,6 +27,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 pub use swap::{Outcome, cleanup, install, rollback, watch};
+pub use unzip::{crc32, extract, hoist};
 pub use url::{ALLOWED_HOSTS, check_url};
 pub use verify::{public_key_hex, sha256_file, sha256_hex, sign_file, verify_signature};
 pub use version::Version;

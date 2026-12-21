@@ -1,5 +1,5 @@
-//! Embeds `assets/logo.ico` as icon resource 1 (the exe's icon; also what the tray and the
-//! manager window load). Uses the Windows SDK's rc.exe; without it the build goes on iconless.
+// Embeds `assets/logo.ico` as icon resource 1 (the exe's icon; also what the tray and the
+// manager window load). Uses the Windows SDK's rc.exe; without it the build goes on iconless.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

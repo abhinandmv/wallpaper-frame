@@ -731,6 +731,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wf-installer"
+version = "0.2.0"
+dependencies = [
+ "wf-system",
+ "wf-update",
+ "windows",
+]
+
+[[package]]
 name = "wf-library"
 version = "0.2.0"
 dependencies = [
@@ -813,6 +822,7 @@ version = "0.2.0"
 dependencies = [
  "miniz_oxide",
  "wf-import",
+ "wf-installer",
  "wf-update",
 ]
 
