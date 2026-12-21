@@ -1,124 +1,167 @@
 //! Puts our windows behind the desktop icons.
-//! Windows 11 24H2 parents to `Progman` behind `SHELLDLL_DefView`; older builds use the
-//! `WorkerW` that Explorer spawns behind the icons after message 0x052C.
+//!
+//! Explorer draws the icons in a `SHELLDLL_DefView` window, and message 0x052C to `Progman`
+//! asks it to set up a separate layer for a wallpaper. Where that layer lives differs between
+//! Windows builds, so rather than branching on the build we take a snapshot of the shell's
+//! windows ([`snapshot`]) and decide from where the icons actually are ([`choose`], pure).
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    MapWindowPoints, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
-    RedrawWindow,
-};
+use windows::Win32::Graphics::Gdi::{InvalidateRect, MapWindowPoints};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, EnumWindows, GetForegroundWindow, IsChild, SW_HIDE, SW_SHOWNA, ShowWindow, FindWindowExW, FindWindowW, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GetWindow,
-    GetWindowLongPtrW, SET_WINDOW_POS_FLAGS, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetParent, SetWindowLongPtrW, SetWindowPos,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
-    WS_THICKFRAME,
+    CreateWindowExW, EnumChildWindows, EnumWindows, FindWindowExW, FindWindowW, GW_HWNDNEXT, GetClassNameW,
+    GetForegroundWindow, GetWindow, IsChild, SMTO_NORMAL, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SendMessageTimeoutW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
 };
 use windows::core::{BOOL, w};
 
-/// Where wallpaper windows go: their parent, and the icon layer to sit behind (24H2 only).
+/// Where wallpaper windows go: their parent, and the icon view to stay under when it shares
+/// that parent.
 #[derive(Clone, Copy)]
 pub struct Target {
     pub parent: HWND,
     pub behind: Option<HWND>,
 }
 
+/// One top-level shell window, as seen in a [`Shell`] snapshot. Handles are plain numbers so
+/// the decision can be tested without windows.
+#[derive(Clone, Debug, PartialEq)]
+struct ShellWindow {
+    hwnd: isize,
+    is_progman: bool,
+    /// Its `SHELLDLL_DefView` child, when the icons live in it.
+    icons: Option<isize>,
+}
+
+/// The shell's top-level windows, front to back, plus Progman's own `WorkerW` child if any.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Shell {
+    windows: Vec<ShellWindow>,
+    progman_worker: Option<isize>,
+}
+
+/// Where to draw, given a snapshot: `(parent, icons to stay under)`.
+///
+/// - Icons inside `Progman` (newer Windows 11): draw in `Progman`, under the icon view.
+/// - Icons inside a top-level `WorkerW` (older builds): draw in the first empty `WorkerW`
+///   further back, the layer Explorer made for us.
+/// - Otherwise: Progman's `WorkerW` child, if there is one.
+fn choose(shell: &Shell) -> Option<(isize, Option<isize>)> {
+    let fallback = shell.progman_worker.map(|w| (w, None));
+    let Some(at) = shell.windows.iter().position(|s| s.icons.is_some()) else { return fallback };
+    let host = &shell.windows[at];
+    if host.is_progman {
+        return Some((host.hwnd, host.icons));
+    }
+    shell.windows[at + 1..]
+        .iter()
+        .find(|s| !s.is_progman && s.icons.is_none())
+        .map(|s| (s.hwnd, None))
+        .or(fallback)
+}
+
+fn class_of(hwnd: HWND) -> String {
+    let mut buf = [0u16; 64];
+    // SAFETY: reads the class name into a local buffer.
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+fn icon_view(hwnd: HWND) -> Option<isize> {
+    // SAFETY: plain child-window lookup.
+    unsafe { FindWindowExW(Some(hwnd), None, w!("SHELLDLL_DefView"), None) }.ok().map(|h| h.0 as isize)
+}
+
+/// Takes the snapshot [`choose`] decides from.
+fn snapshot(progman: HWND) -> Shell {
+    unsafe extern "system" fn each(hwnd: HWND, out: LPARAM) -> BOOL {
+        let class = class_of(hwnd);
+        if class == "Progman" || class == "WorkerW" {
+            // SAFETY: `out` is the Vec owned by `snapshot` for this synchronous enumeration.
+            let list = unsafe { &mut *(out.0 as *mut Vec<ShellWindow>) };
+            list.push(ShellWindow { hwnd: hwnd.0 as isize, is_progman: class == "Progman", icons: icon_view(hwnd) });
+        }
+        BOOL(1)
+    }
+    let mut windows = Vec::new();
+    // SAFETY: synchronous enumeration (front to back) writing into `windows`.
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&raw mut windows as isize));
+    }
+    // SAFETY: plain child-window lookup.
+    let progman_worker = unsafe { FindWindowExW(Some(progman), None, w!("WorkerW"), None) }.ok().map(|h| h.0 as isize);
+    Shell { windows, progman_worker }
+}
+
 pub fn find_target() -> Option<Target> {
-    // SAFETY: plain Win32 window lookups and a timed message to Explorer's Progman window.
-    unsafe {
+    // SAFETY: window lookups and a timed message to Explorer's Progman window.
+    let progman = unsafe {
         let progman = FindWindowW(w!("Progman"), None).ok()?;
-        // Asks Explorer to create the wallpaper layer (WorkerW) if it doesn't exist yet.
+        // Asks Explorer to set up its wallpaper layer if it hasn't yet.
         let _ = SendMessageTimeoutW(progman, 0x052C, WPARAM(0xD), LPARAM(1), SMTO_NORMAL, 1000, None);
-
-        let raised = GetWindowLongPtrW(progman, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP.0 != 0;
-        let defview = FindWindowExW(Some(progman), None, w!("SHELLDLL_DefView"), None).ok();
-        let child_worker = FindWindowExW(Some(progman), None, w!("WorkerW"), None).ok();
-
-        // Windows 11 24H2+: Progman hosts the icons directly.
-        if let Some(icons) = defview
-            && (raised || child_worker.is_some())
-        {
-            return Some(Target { parent: progman, behind: Some(icons) });
-        }
-
-        // Windows 10 / 11 <= 23H2: the WorkerW right after the window that owns the icons.
-        let mut owner = HWND::default();
-        let _ = EnumWindows(Some(find_icons_owner), LPARAM(&raw mut owner as isize));
-        if !owner.is_invalid()
-            && let Ok(worker) = FindWindowExW(None, Some(owner), w!("WorkerW"), None)
-        {
-            return Some(Target { parent: worker, behind: None });
-        }
-
-        child_worker.map(|worker| Target { parent: worker, behind: None })
-    }
+        progman
+    };
+    let (parent, behind) = choose(&snapshot(progman))?;
+    Some(Target { parent: HWND(parent as _), behind: behind.map(|b| HWND(b as _)) })
 }
 
-unsafe extern "system" fn find_icons_owner(hwnd: HWND, out: LPARAM) -> BOOL {
-    // SAFETY: `out` points at the HWND owned by `find_target` for this synchronous enumeration.
-    unsafe {
-        if FindWindowExW(Some(hwnd), None, w!("SHELLDLL_DefView"), None).is_ok() {
-            *(out.0 as *mut HWND) = hwnd;
-            return BOOL(0);
-        }
+/// Creates a wallpaper window straight inside the desktop, covering `screen` (virtual-screen
+/// pixels) and under the icons. DirectComposition draws into it, or with `hosts_children` it
+/// holds another window (a web page or a program).
+pub fn create_window(target: Target, screen: RECT, hosts_children: bool) -> Option<HWND> {
+    let mut corners = [POINT { x: screen.left, y: screen.top }, POINT { x: screen.right, y: screen.bottom }];
+    // Hidden until it sits in the right place, so it never flashes over the icons.
+    let mut style = WINDOW_STYLE(WS_CHILD.0 | WS_CLIPSIBLINGS.0);
+    let mut ex = WINDOW_EX_STYLE(WS_EX_NOACTIVATE.0);
+    if hosts_children {
+        style.0 |= WS_CLIPCHILDREN.0;
+    } else {
+        // DirectComposition draws it; hosted windows need a normal surface instead.
+        ex.0 |= WS_EX_NOREDIRECTIONBITMAP.0;
     }
-    BOOL(1)
-}
-
-/// Creates a borderless wallpaper window covering `screen`. DirectComposition draws into
-/// it, or with `hosts_children` it holds another window (a web page or a program).
-pub fn create_window(screen: RECT, hosts_children: bool) -> Option<HWND> {
-    // Child windows need a redirection surface to draw into; DirectComposition doesn't.
-    let surface = if hosts_children { WS_EX_TOOLWINDOW } else { WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW };
-    // SAFETY: creates our own window of the class registered by `tray::create_window`.
+    // SAFETY: creates our own window of the class registered by `tray::create_window`, as a
+    // child of a live Explorer window, then places and shows it.
     unsafe {
-        CreateWindowExW(
-            surface | WS_EX_NOACTIVATE,
+        MapWindowPoints(None, Some(target.parent), &mut corners);
+        let [a, b] = corners;
+        let hwnd = CreateWindowExW(
+            ex,
             crate::tray::SURFACE_CLASS,
             w!("wallpaper frame"),
-            if hosts_children { WS_POPUP | WS_CLIPCHILDREN } else { WS_POPUP },
-            screen.left,
-            screen.top,
-            screen.right - screen.left,
-            screen.bottom - screen.top,
-            None,
+            style,
+            a.x,
+            a.y,
+            b.x - a.x,
+            b.y - a.y,
+            Some(target.parent),
             None,
             GetModuleHandleW(None).ok().map(Into::into),
             None,
         )
-        .ok()
-    }
-}
-
-/// Reparents `child` into the desktop and covers `screen` (virtual-screen pixels).
-pub fn attach(child: HWND, target: Target, screen: RECT) {
-    // SAFETY: `child` is our own window; `target.parent` is a live Explorer window.
-    unsafe {
-        let style = GetWindowLongPtrW(child, GWL_STYLE) as u32;
-        let style = (style & !(WS_POPUP.0 | WS_CAPTION.0 | WS_THICKFRAME.0)) | WS_CHILD.0;
-        SetWindowLongPtrW(child, GWL_STYLE, style as isize);
-        let _ = SetParent(child, Some(target.parent));
-
-        let mut pts = [POINT { x: screen.left, y: screen.top }, POINT { x: screen.right, y: screen.bottom }];
-        MapWindowPoints(None, Some(target.parent), &mut pts);
-        let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        if target.behind.is_none() {
-            flags |= SWP_NOZORDER;
+        .ok()?;
+        if let Some(icons) = target.behind {
+            let _ = SetWindowPos(hwnd, Some(icons), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
-        let _ = SetWindowPos(child, target.behind, pts[0].x, pts[0].y, pts[1].x - pts[0].x, pts[1].y - pts[0].y, flags);
+        let _ = ShowWindow(hwnd, SW_SHOWNA);
+        Some(hwnd)
     }
 }
 
-/// Clicking the desktop can float our window above the icons on 24H2; put it back.
+/// Clicking the desktop can lift our window above the icon view when they share a parent.
+/// If `child` is no longer found below the icons, it is moved back under them.
 pub fn keep_behind_icons(child: HWND, target: Target) {
     let Some(icons) = target.behind else { return };
-    // SAFETY: Z-order query and move of our own child window.
+    // SAFETY: Z-order walk among the parent's children, and a move of our own window.
     unsafe {
-        if GetWindow(child, GW_HWNDPREV).is_err() {
-            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SET_WINDOW_POS_FLAGS(0);
-            let _ = SetWindowPos(child, Some(icons), 0, 0, 0, 0, flags);
+        let mut below = GetWindow(icons, GW_HWNDNEXT);
+        while let Ok(h) = below {
+            if h == child {
+                return;
+            }
+            below = GetWindow(h, GW_HWNDNEXT);
         }
+        let _ = SetWindowPos(child, Some(icons), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }
 
@@ -129,16 +172,18 @@ pub fn set_visible(child: HWND, visible: bool) -> bool {
     was_visible && !visible
 }
 
-/// Repaints the desktop so the normal wallpaper shows again after we remove our windows.
+/// Asks the desktop and everything in it to repaint, so the normal wallpaper and the icons
+/// come back where our windows were.
 pub fn refresh(parent: HWND) {
-    // SAFETY: repaint request only.
+    unsafe extern "system" fn repaint(hwnd: HWND, _: LPARAM) -> BOOL {
+        // SAFETY: invalidation request only.
+        let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+        BOOL(1)
+    }
+    // SAFETY: invalidation requests only.
     unsafe {
-        let _ = RedrawWindow(
-            Some(parent),
-            None,
-            None,
-            RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
-        );
+        let _ = InvalidateRect(Some(parent), None, true);
+        let _ = EnumChildWindows(Some(parent), Some(repaint), LPARAM(0));
     }
 }
 
@@ -149,5 +194,39 @@ pub fn foreground_inside(mut hosts: impl Iterator<Item = HWND>) -> bool {
     unsafe {
         let fg = GetForegroundWindow();
         !fg.is_invalid() && hosts.any(|h| IsChild(h, fg).as_bool())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn win(hwnd: isize, is_progman: bool, icons: Option<isize>) -> ShellWindow {
+        ShellWindow { hwnd, is_progman, icons }
+    }
+
+    #[test]
+    fn icons_in_progman_means_draw_in_progman_under_them() {
+        let shell = Shell { windows: vec![win(1, false, None), win(2, true, Some(20))], progman_worker: Some(21) };
+        assert_eq!(choose(&shell), Some((2, Some(20))));
+    }
+
+    #[test]
+    fn icons_in_a_workerw_means_the_empty_workerw_behind_it() {
+        let shell = Shell {
+            // An unrelated empty WorkerW in front must not be picked.
+            windows: vec![win(5, false, None), win(6, false, Some(60)), win(7, false, None), win(8, true, None)],
+            progman_worker: None,
+        };
+        assert_eq!(choose(&shell), Some((7, None)));
+    }
+
+    #[test]
+    fn falls_back_to_progmans_workerw() {
+        let no_layer = Shell { windows: vec![win(6, false, Some(60)), win(8, true, None)], progman_worker: Some(9) };
+        assert_eq!(choose(&no_layer), Some((9, None)));
+        let no_icons = Shell { windows: vec![win(8, true, None)], progman_worker: Some(9) };
+        assert_eq!(choose(&no_icons), Some((9, None)));
+        assert_eq!(choose(&Shell::default()), None);
     }
 }

@@ -132,8 +132,7 @@ impl App {
             .monitors
             .iter()
             .map(|m| {
-                let hwnd = desktop::create_window(m.rect, false)?;
-                desktop::attach(hwnd, target, m.rect);
+                let hwnd = desktop::create_window(target, m.rect, false)?;
                 let (w, h) = ((m.rect.right - m.rect.left) as u32, (m.rect.bottom - m.rect.top) as u32);
                 match self.gpu.surface(hwnd, w, h) {
                     Ok(s) => Some(s),

@@ -26,10 +26,10 @@ Status: [x] done · [~] in progress · [ ] not started
 - [ ] Wallpaper sound playback with volume/pause (`SoundPlayer` is ready in `wf-audio`; first user will be scenes, which carry their own sound files)
 
 ## Milestone 4 — manager window
-- [ ] Manager UI: library grid, previews, settings, per-monitor pickers, playlists, accent colours
-- [ ] Import .zip/.7z wallpapers safely (zip-slip blocking)
-- [ ] Free online sources (Wallhaven, NASA, Wikimedia) with host allow-list
-- [ ] Steam Workshop browsing and subscription watcher
+- [x] Manager UI: library grid, previews, settings, per-monitor pickers, playlists, accent colours (`wf-manager`, wired into the app; opens from the tray, double-click or a second copy)
+- [x] Import .zip/.7z wallpapers safely (zip-slip blocking) (`wf-import`; tray **Import…**, checked live with a good and a zip-slip archive)
+- [~] Free online sources (Wallhaven, NASA, Wikimedia) with host allow-list (`wf-workshop`; live search checked for all three; download wired but not yet run against a real picture)
+- [~] Steam Workshop browsing and subscription watcher (live browsing checked; subscribe opens Steam; the watcher runs but hasn't yet been seen reacting to a real subscription)
 - [ ] Background worker process supervised in a job object
 - [ ] Updates from GitHub Releases with trusted-host check and signature check
 

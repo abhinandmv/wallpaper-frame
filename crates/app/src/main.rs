@@ -18,6 +18,7 @@ mod tray;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use windows::Win32::Foundation::WAIT_OBJECT_0;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -91,6 +92,8 @@ fn main() {
     }
 
     let mut msg = MSG::default();
+    // The activation event auto-resets, so the wait below that wakes on it also consumes it.
+    let mut activated = false;
     'run: loop {
         // SAFETY: standard Win32 message pump on the thread that owns our windows.
         unsafe {
@@ -107,7 +110,7 @@ fn main() {
                 break 'run;
             }
         }
-        if guard.wait_for_activation(Duration::ZERO) {
+        if std::mem::take(&mut activated) || guard.wait_for_activation(Duration::ZERO) {
             // Someone started a second copy: show them the window they were after.
             app.open_manager();
         }
@@ -124,7 +127,7 @@ fn main() {
             }
             let wait = if app.video_live() { Duration::from_millis(8) } else { app.idle_wait(Instant::now()) };
             let ms = wait.as_millis().min(u128::from(u32::MAX - 1)) as u32;
-            MsgWaitForMultipleObjects(Some(&[guard.activation_event()]), false, ms, QS_ALLINPUT);
+            activated = MsgWaitForMultipleObjects(Some(&[guard.activation_event()]), false, ms, QS_ALLINPUT) == WAIT_OBJECT_0;
         }
     }
     app.shut_down();

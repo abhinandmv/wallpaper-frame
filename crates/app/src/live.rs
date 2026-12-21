@@ -155,9 +155,8 @@ impl Live {
         (fps, muted): (u32, bool),
         values: &std::collections::BTreeMap<String, Map<String, Value>>,
     ) -> Result<Self, String> {
-        let hwnd = desktop::create_window(rect, true).ok_or("couldn't create a window for it")?;
+        let hwnd = desktop::create_window(target, rect, true).ok_or("couldn't create a window for it")?;
         let host = Host(hwnd);
-        desktop::attach(hwnd, target, rect);
         let inner = RECT { left: 0, top: 0, right: rect.right - rect.left, bottom: rect.bottom - rect.top };
         let view = match what {
             What::Web => {

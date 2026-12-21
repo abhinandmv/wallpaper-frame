@@ -25,14 +25,24 @@ A lightweight wallpaper engine for Windows 10/11, written in Rust.
   (`app_rules`: pause / keep running / mute). Still images use no CPU or GPU after the first draw.
 - Sound is muted on first run; volume, mute and per-wallpaper overrides come from settings.
 - Playlists per monitor with an interval and optional shuffle (every item once before repeating).
-- Tray menu (right-click the icon): **Choose file…** (also `.html`, `project.json`, `.exe`),
+- **Manager window** (tray **Open wallpaper frame…**, double-click the tray icon, or start the app
+  again while it runs): a library grid with thumbnails, favourites and search; set a wallpaper on
+  one monitor or all; per-wallpaper settings for web wallpapers (saved, and sent to a running page
+  right away); monitors, playlists, pause rules, sound, speed, fit and layout; extra library
+  folders; Steam Workshop browsing (subscribing hands the item to your Steam client, and the
+  library follows Steam's changes on its own); free pictures from Wallhaven, NASA and Wikimedia
+  Commons, downloaded with progress and cancel. Imports and downloads live in
+  `%LOCALAPPDATA%\wallpaper-frame\downloads`, and only those can be deleted from the manager (to the
+  Recycle Bin). Closing the window shuts down its WebView2 processes.
+- **Import…** (tray): copies a video, picture, page, `.zip` or `.7z` into the library. Archives are
+  unpacked safely: paths that try to escape, links, zip bombs and oversized archives are refused.
+- Tray menu (right-click the icon): **Open wallpaper frame…**, **Choose file…** (also `.html`, `project.json`, `.exe`), **Import…**,
   **Library ▸** (videos, pictures, web pages and programs from your Videos and Pictures folders and installed Wallpaper Engine workshop items), **Next**,
   **Pause/Resume**, **Mute**, **Fit ▸**, **Layout ▸**, **Speed ▸** (0.25x–2x), **Web frame rate ▸**,
   **Pause when an app is fullscreen**, **Start with Windows**, **Exit**.
-  Double-click the icon to pick a file. In the per-monitor layout a picked wallpaper goes to the
-  monitor under the mouse.
+  In the per-monitor layout a wallpaper picked from the tray goes to the monitor under the mouse.
 - Hotkeys: **Ctrl+Alt+P** pause, **Ctrl+Alt+M** mute, **Ctrl+Alt+N** next (playlist, or next Library item).
-- One copy at a time: starting it again shows a balloon from the running copy's tray icon.
+- One copy at a time: starting it again opens the running copy's manager window.
 - Runs at below-normal priority and trims its memory after loading and while paused.
 
 ## Build and run
@@ -50,14 +60,18 @@ Run it without a path to reuse the last wallpaper, or to pick one.
 `%APPDATA%\wallpaper-frame\settings.json` (written by the tray menu; safe to edit while the app is
 closed). Besides what the menu sets it holds per-monitor choices (`screens`, keyed by
 `\\.\DISPLAY1`… or `*` for all monitors), `playlists`, `app_rules` and per-wallpaper
-`sound_tweaks`. Unknown or out-of-range values fall back to defaults.
+`sound_tweaks`, plus what the manager sets: `library_folders`, `favourites`, `pause_maximized` and
+`property_values` (per-wallpaper user settings). Unknown or out-of-range values fall back to defaults.
 
 ## Code layout
 
 - `crates/app` – the program: `main.rs` (startup and loop), `app.rs` (state and commands),
+  `app/hub.rs` (manager window, background searches, downloads, imports, Workshop watcher),
+  `manage.rs` (what each manager request does, pure),
   `plan.rs` (which monitor shows what, pure), `playlist.rs`, `source.rs` (video and image
   sources), `live.rs` (web and program wallpapers, program approvals, now-playing events), `gpu.rs` (Direct2D drawing into per-monitor swap chains), `desktop.rs` (embedding
   behind the icons), `tray.rs`, `library.rs`, `system.rs`.
 - `crates/wf-*` – libraries: settings, fit geometry, image decoding, pause rules, Windows
   integration, wallpaper library, web wallpapers (`wf-web`), program wallpapers (`wf-appwall`),
-  audio capture and sound (`wf-audio`), now playing (`wf-media`).
+  audio capture and sound (`wf-audio`), now playing (`wf-media`), the manager window
+  (`wf-manager`), Workshop and online sources (`wf-workshop`), safe imports (`wf-import`).
