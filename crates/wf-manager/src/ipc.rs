@@ -72,6 +72,9 @@ pub enum Request {
         pick: PickKind,
     },
     CheckUpdates,
+    /// Download and install the update announced by [`Event::UpdateAvailable`]; progress
+    /// arrives as [`Event::DownloadProgress`] with key `"update"`.
+    InstallUpdate,
     /// Results arrive as [`Event::WorkshopResults`].
     WorkshopSearch {
         query: RemoteQuery,
@@ -239,6 +242,24 @@ pub struct State {
     pub pause_maximized: bool,
     pub scanning: bool,
     pub hotkeys: Vec<HotkeyInfo>,
+    /// Graphics adapters the user can pick on the Performance page.
+    pub adapters: Vec<AdapterView>,
+    /// Name of the adapter drawing right now.
+    pub gpu_in_use: String,
+    /// Quality preset in effect (Auto's pick, or lower while frames run slow).
+    pub quality_now: String,
+    /// Version of an update ready to install, if any.
+    pub update: Option<String>,
+}
+
+/// One graphics adapter, for the GPU picker.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdapterView {
+    pub name: String,
+    /// Stored in `Settings::gpu_policy` as `{ "adapter": luid }`.
+    pub luid: i64,
+    pub integrated: bool,
 }
 
 /// One key binding, for display.

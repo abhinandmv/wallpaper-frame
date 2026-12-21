@@ -484,8 +484,17 @@ function pagePerformance() {
       row('Frame-rate cap', 'Lower saves power', h('input', { type: 'range', min: 0, max: 240, step: 1, value: fps, 'aria-label': 'Frame-rate cap',
         onInput: (e) => { const v = Number(e.target.value); fpsOut.textContent = v < 10 ? 'No cap' : `${v} fps`; },
         onChange: (e) => { const v = Number(e.target.value); edit((st) => { st.fps_cap = v < 10 ? 0 : v; }); } }), fpsOut),
-      row('Preset', null, seg([['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']], s.quality, (v) => edit((st) => { st.quality = v; }), 'Quality preset'))))];
+      row('Preset', ui.state.quality_now ? `In use: ${ui.state.quality_now}` : null,
+        seg([['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']], s.quality_mode === 'fixed' ? s.quality : 'auto',
+          (v) => edit((st) => { if (v === 'auto') { st.quality_mode = 'auto'; } else { st.quality_mode = 'fixed'; st.quality = v; } }), 'Quality preset')),
+      row('Graphics card', ui.state.gpu_in_use ? `In use: ${ui.state.gpu_in_use}` : null, select(gpuChoices(), gpuValue(s.gpu_policy), (v) => edit((st) => { st.gpu_policy = gpuPolicy(v); }), 'Graphics card'))))];
 }
+function gpuChoices() {
+  return [['auto', 'Automatic'], ['power_saving', 'Power saving'], ['high_performance', 'High performance'],
+    ...ui.state.adapters.map((a) => [`luid:${a.luid}`, a.name])];
+}
+function gpuValue(p) { return typeof p === 'object' && p ? `luid:${p.adapter}` : p; }
+function gpuPolicy(v) { return v.startsWith('luid:') ? { adapter: Number(v.slice(5)) } : v; }
 
 /* ---------------- settings ---------------- */
 function pageSettings() {
@@ -505,7 +514,10 @@ function pageSettings() {
       row('Keyboard shortcuts', null, toggle(s.hotkeys, (v) => edit((st) => { st.hotkeys = v; }), 'Keyboard shortcuts')),
       s.hotkeys ? ui.state.hotkeys.map((k) => row(h('span', { class: 'muted' }, k.action), null, h('span', { class: 'tag' }, k.keys))) : null,
       row('Check for updates', 'Looks for a new version at start', toggle(s.check_updates, (v) => edit((st) => { st.check_updates = v; }), 'Check for updates'),
-        h('button', { class: 'btn', onClick: async () => { const r = await request({ op: 'check_updates' }); if (r.kind === 'ok') toast('Checking for updates…'); } }, 'Check now'))),
+        h('button', { class: 'btn', onClick: async () => { const r = await request({ op: 'check_updates' }); if (r.kind === 'ok') toast('Checking for updates…'); } }, 'Check now')),
+      ui.state.update ? row(`Version ${ui.state.update} is available`, 'wallpaper frame restarts to finish', ui.downloads.update
+        ? h('div', { class: 'progress' }, h('i', { style: `width:${ui.downloads.update.total ? 100 * ui.downloads.update.done / ui.downloads.update.total : 5}%` }))
+        : h('button', { class: 'btn primary', onClick: () => { ui.downloads.update = { done: 0, total: 0 }; render(); request({ op: 'install_update' }).then((r) => { if (r.kind === 'error') { delete ui.downloads.update; render(); } }); } }, 'Install')) : null),
     h('div', { class: 'panel' }, h('div', { style: 'display:flex;align-items:center;margin-bottom:6px' }, h('h2', { style: 'margin:0 auto 0 0' }, 'Library folders'),
       h('button', { class: 'btn', onClick: async () => {
         const r = await bridge.call({ op: 'pick_path', pick: 'folder' });
@@ -582,13 +594,14 @@ bridge.on('theme', (e) => applyTheme(e.theme));
 bridge.on('scan_progress', (e) => { ui.scan = e; if (ui.state) ui.state.scanning = true; render(); });
 bridge.on('scan_finished', (e) => { ui.scan = null; if (ui.state) ui.state.scanning = false; toast(`Library scanned: ${e.found} wallpapers.`); if (e.warnings.length) toast(`${e.warnings.length} items were skipped.`, 'warning'); render(); });
 bridge.on('notice', (e) => toast(e.text, e.level));
-bridge.on('update_available', (e) => toast(`Version ${e.version} is available.`));
+bridge.on('update_available', (e) => toast(`Update available: version ${e.version}. Install it from Settings.`));
 bridge.on('workshop_results', (e) => { ui.workshop.page = e.page; ui.workshop.busy = false; render(); });
 bridge.on('online_results', (e) => { ui.online.page = e.page; ui.online.busy = false; render(); });
-bridge.on('download_progress', (e) => { ui.downloads[e.key] = { done: e.done, total: e.total }; if (ui.page === 'online') render(); });
+bridge.on('download_progress', (e) => { ui.downloads[e.key] = { done: e.done, total: e.total }; if (ui.page === 'online' || e.key === 'update') render(); });
 bridge.on('download_finished', (e) => {
   delete ui.downloads[e.key];
-  toast(e.error ? `Download failed: ${e.error}` : 'Downloaded to your library.', e.error ? 'error' : 'info');
+  const what = e.key === 'update' ? 'Update downloaded; restarting…' : 'Downloaded to your library.';
+  toast(e.error ? `Download failed: ${e.error}` : what, e.error ? 'error' : 'info');
   render();
 });
 

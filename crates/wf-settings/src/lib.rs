@@ -56,6 +56,30 @@ pub enum Quality {
     Ultra,
 }
 
+/// How the quality preset is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QualityMode {
+    /// Picked from the GPU, monitors and power state.
+    #[default]
+    Auto,
+    /// Always [`Settings::quality`].
+    Fixed,
+}
+
+/// Which graphics adapter draws the wallpapers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuPolicy {
+    /// Power saving on battery, otherwise the Windows default.
+    #[default]
+    Auto,
+    PowerSaving,
+    HighPerformance,
+    /// One adapter by LUID; Auto when it is gone.
+    Adapter(i64),
+}
+
 /// Which monitors a fullscreen app pauses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -197,6 +221,10 @@ pub struct Settings {
     pub fps_cap: u32,
     #[serde(deserialize_with = "or_default")]
     pub quality: Quality,
+    #[serde(deserialize_with = "or_default")]
+    pub quality_mode: QualityMode,
+    #[serde(deserialize_with = "or_default")]
+    pub gpu_policy: GpuPolicy,
     pub check_updates: bool,
     /// Keyed by stable monitor id.
     pub screens: BTreeMap<String, Screen>,
@@ -231,6 +259,8 @@ impl Default for Settings {
             hotkeys: true,
             fps_cap: 60,
             quality: Quality::default(),
+            quality_mode: QualityMode::default(),
+            gpu_policy: GpuPolicy::default(),
             check_updates: true,
             screens: BTreeMap::new(),
             playlists: Vec::new(),

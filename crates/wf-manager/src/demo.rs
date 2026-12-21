@@ -168,7 +168,7 @@ impl ManagerBackend for DemoBackend {
                 self.state.library_folders.retain(|f| *f != path);
                 self.rescan();
             }
-            Request::OpenFolder { .. } | Request::CheckUpdates => return Response::Ok,
+            Request::OpenFolder { .. } | Request::CheckUpdates | Request::InstallUpdate => return Response::Ok,
             Request::WorkshopSearch { .. }
             | Request::WorkshopSubscribe { .. }
             | Request::WorkshopUnsubscribe { .. }

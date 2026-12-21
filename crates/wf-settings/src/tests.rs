@@ -418,3 +418,29 @@ fn manager_fields_round_trip_tidy_and_tolerate_bad_values() {
     assert!(loaded.settings.favourites.is_empty());
     assert!(loaded.settings.property_values.is_empty());
 }
+
+#[test]
+fn quality_mode_and_gpu_policy_default_round_trip_and_tolerate_bad_values() {
+    let tmp = TempDir::new("quality");
+    let path = tmp.0.join("settings.json");
+    // A file from before these settings existed.
+    fs::write(&path, r#"{ "quality": "low" }"#).unwrap();
+    let s = load(&path).settings;
+    assert_eq!((s.quality, s.quality_mode, s.gpu_policy), (Quality::Low, QualityMode::Auto, GpuPolicy::Auto));
+
+    for policy in [GpuPolicy::PowerSaving, GpuPolicy::HighPerformance, GpuPolicy::Adapter(0x1_0000_d3a2)] {
+        let s = Settings { quality_mode: QualityMode::Fixed, gpu_policy: policy, ..Settings::default() };
+        save(&s, &path).unwrap();
+        assert_eq!(load(&path).settings, s);
+    }
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains(r#""adapter": 4295021474"#) && text.contains(r#""quality_mode": "fixed""#), "{text}");
+
+    fs::write(&path, r#"{ "quality_mode": "turbo", "gpu_policy": { "adapter": "x" }, "hotkeys": false }"#).unwrap();
+    let loaded = load(&path);
+    assert!(loaded.problem.is_none(), "{:?}", loaded.problem);
+    let s = loaded.settings;
+    assert_eq!((s.quality_mode, s.gpu_policy, s.hotkeys), (QualityMode::Auto, GpuPolicy::Auto, false));
+    fs::write(&path, r#"{ "gpu_policy": "high_performance" }"#).unwrap();
+    assert_eq!(load(&path).settings.gpu_policy, GpuPolicy::HighPerformance);
+}
