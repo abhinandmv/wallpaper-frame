@@ -275,6 +275,8 @@ pub fn prop_floats(p: &Prop, user: &UserValues, time: f32) -> Vec<f32> {
 
 fn key_matches(field: &wf_shader::UniformField, key: &str) -> bool {
     field.material.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(key))
+        // some scenes key constants by the uniform's editor label (`ui_editor_properties_scale`)
+        || field.label.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(key))
         || field.name == key
         || field.name.strip_prefix("g_").is_some_and(|n| n.eq_ignore_ascii_case(key))
 }
@@ -481,4 +483,29 @@ pub fn draw(pass: &mut Pass, f: &Frame, out: &Output, mesh: &Mesh, a: &DrawArgs)
         f.copy_dirty.set(true);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constants_match_by_material_name_uniform_name_or_label() {
+        let field = wf_shader::UniformField {
+            name: "g_Scale".into(),
+            hlsl_type: "float".into(),
+            array_len: None,
+            offset: 0,
+            size: 4,
+            material: Some("scale".into()),
+            label: Some("ui_editor_properties_scale".into()),
+            default: None,
+            range: None,
+            annotation: None,
+        };
+        for key in ["scale", "g_Scale", "Scale", "ui_editor_properties_scale"] {
+            assert!(key_matches(&field, key), "{key}");
+        }
+        assert!(!key_matches(&field, "ui_editor_properties_strength"));
+    }
 }
