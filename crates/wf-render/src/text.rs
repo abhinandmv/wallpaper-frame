@@ -24,8 +24,9 @@ pub struct TextStyle {
     /// `top`, `center`, `bottom`.
     pub v_align: String,
     pub padding: [f32; 2],
-    /// Fixed box; `None` sizes the texture to the text.
+    /// Minimum text area, padding excluded; it grows to fit longer text. `None` fits the text.
     pub box_size: Option<[f32; 2]>,
+    /// Wrap width; `None` keeps each line whole.
     pub max_width: Option<f32>,
     pub max_rows: Option<u32>,
     pub ellipsis: bool,
@@ -150,8 +151,7 @@ impl TextRenderer {
                 _ => DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             })
             .map_err(err)?;
-            let wraps = style.max_width.is_some() || style.box_size.is_some();
-            f.SetWordWrapping(if wraps { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP }).map_err(err)?;
+            f.SetWordWrapping(if style.max_width.is_some() { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP }).map_err(err)?;
             if style.ellipsis {
                 let sign = self.dwrite.CreateEllipsisTrimmingSign(&f).map_err(err)?;
                 let t = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
@@ -170,14 +170,15 @@ impl TextRenderer {
         // SAFETY: every call uses live DirectWrite/Direct2D/WIC objects created here; the pixel
         // buffer is width*height*4 bytes as CopyPixels requires.
         unsafe {
-            let max_w = style.max_width.or(style.box_size.map(|b| b[0] - 2.0 * px)).unwrap_or(MAX_SIDE).clamp(1.0, MAX_SIDE);
+            let max_w = style.max_width.unwrap_or(MAX_SIDE).clamp(1.0, MAX_SIDE);
             let max_h = style.max_rows.map_or(MAX_SIDE, |r| r.max(1) as f32 * line).min(MAX_SIDE);
             let layout = self.dwrite.CreateTextLayout(&wide, &format, max_w, max_h).map_err(err)?;
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m).map_err(err)?;
+            let [tw, th] = [m.width.min(max_w), m.height.min(max_h)];
             let [bw, bh] = match style.box_size {
-                Some([w, h]) if w > 0.0 && h > 0.0 => [w, h],
-                _ => [m.width.min(max_w) + 2.0 * px, m.height.min(max_h) + 2.0 * py],
+                Some([w, h]) if w > 0.0 && h > 0.0 => [w.max(tw) + 2.0 * px, h.max(th) + 2.0 * py],
+                _ => [tw + 2.0 * px, th + 2.0 * py],
             };
             let (w, h) = (bw.ceil().clamp(1.0, MAX_SIDE) as u32, bh.ceil().clamp(1.0, MAX_SIDE) as u32);
 

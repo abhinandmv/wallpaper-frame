@@ -1855,7 +1855,8 @@ impl SceneRenderer {
             let want = TextStyle {
                 text: st.text.clone(),
                 font,
-                size: st.point_size.max(1.0) * 4.0 / 3.0,
+                // points at 300 dpi: matches the text extents Wallpaper Engine saves as `size`
+                size: st.point_size.max(1.0) * 300.0 / 72.0,
                 h_align: tn.h_align.clone(),
                 v_align: tn.v_align.clone(),
                 padding: tn.padding,
@@ -1871,8 +1872,23 @@ impl SceneRenderer {
             }
             let img = self.text.as_ref().expect("created with the drawable").render(&want)?;
             let tex = GpuTexture::from_rgba(&self.device, img.width, img.height, &img.pixels)?;
+            // text outgrowing its saved box grows away from its aligned edge
+            let [w, h] = [img.width as f32, img.height as f32];
+            let [gx, gy] = want.box_size.map_or([0.0; 2], |b| [w - b[0] - 2.0 * want.padding[0].max(0.0), h - b[1] - 2.0 * want.padding[1].max(0.0)].map(|g| g.max(0.0)));
+            let ox = match want.h_align.as_str() {
+                "left" => gx / 2.0,
+                "right" => -gx / 2.0,
+                _ => 0.0,
+            } / w;
+            let oy = match want.v_align.as_str() {
+                "top" => -gy / 2.0,
+                "bottom" => gy / 2.0,
+                _ => 0.0,
+            } / h;
+            let quad = Mesh::quad(&self.device, ox - 0.5, oy - 0.5, ox + 0.5, oy + 0.5, [1.0, 1.0])?;
             let d = &mut self.drawables[di];
-            d.size = [img.width as f32, img.height as f32];
+            d.size = [w, h];
+            d.quad = quad;
             if let Some(b) = &mut d.base {
                 b.textures[0] = Some(TexRef::Asset(Rc::new(tex)));
             }
