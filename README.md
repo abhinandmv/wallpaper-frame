@@ -75,3 +75,9 @@ closed). Besides what the menu sets it holds per-monitor choices (`screens`, key
   integration, wallpaper library, web wallpapers (`wf-web`), program wallpapers (`wf-appwall`),
   audio capture and sound (`wf-audio`), now playing (`wf-media`), the manager window
   (`wf-manager`), Workshop and online sources (`wf-workshop`), safe imports (`wf-import`).
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
+
+Unless you explicitly state otherwise, any contribution you submit for inclusion in this project, as defined in the Apache-2.0 license, is dual licensed as above, without any additional terms or conditions.
