@@ -78,6 +78,16 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The folder to install into when the user picks `chosen`: a "wallpaper frame" folder inside
+/// it, so uninstalling only ever empties a folder of its own.
+pub fn install_folder(chosen: &Path) -> PathBuf {
+    if chosen.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("wallpaper frame")) {
+        chosen.to_path_buf()
+    } else {
+        chosen.join("wallpaper frame")
+    }
+}
+
 /// True when `child` is `dir` or inside it (case-insensitive, as Windows paths are).
 pub fn is_inside(child: &Path, dir: &Path) -> bool {
     let norm = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().to_lowercase();
@@ -165,6 +175,12 @@ mod tests {
         let dir = temp("noapp");
         assert!(unpack(&zip(&[("README.md", b"hi")]), &dir).is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_picked_folder_gets_its_own_subfolder() {
+        assert_eq!(install_folder(Path::new(r"D:\Apps")), Path::new(r"D:\Apps\wallpaper frame"));
+        assert_eq!(install_folder(Path::new(r"D:\Apps\Wallpaper Frame")), Path::new(r"D:\Apps\Wallpaper Frame"));
     }
 
     #[test]

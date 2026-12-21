@@ -6,12 +6,13 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile};
+use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SHCreateItemFromParsingName, SIGDN_FILESYSPATH, IShellItem};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
-use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW};
+use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess};
 use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_YESNO, MESSAGEBOX_STYLE, MessageBoxW, PostMessageW, WM_CLOSE,
+    EnumWindows, GetWindowThreadProcessId, MB_ICONERROR, MESSAGEBOX_STYLE, MessageBoxW, PostMessageW, WM_CLOSE,
 };
 use windows::core::{BOOL, GUID, HSTRING, Interface, PCWSTR, w};
 
@@ -21,13 +22,27 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-pub fn ask(text: &str) -> bool {
-    // SAFETY: plain modal message box.
-    unsafe { MessageBoxW(None, &HSTRING::from(text), TITLE, MB_YESNO | MB_ICONQUESTION) == IDYES }
-}
-
-pub fn tell(text: &str) {
-    show(text, MB_ICONINFORMATION);
+/// The standard "Select folder" window, opened at `start`. `None` if the user cancels.
+pub fn choose_folder(owner: Option<HWND>, start: &Path) -> Option<PathBuf> {
+    // SAFETY: COM dialog on this thread; strings outlive the calls that read them.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dlg.GetOptions().ok()?;
+        dlg.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+        dlg.SetTitle(w!("Choose where to install wallpaper frame")).ok()?;
+        let near = start.ancestors().find(|p| p.is_dir());
+        if let Some(dir) = near
+            && let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(dir.as_os_str()), None)
+        {
+            let _ = dlg.SetFolder(&item);
+        }
+        dlg.Show(owner).ok()?;
+        let path = dlg.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = path.to_string().ok();
+        CoTaskMemFree(Some(path.0 as *const _));
+        s.map(PathBuf::from)
+    }
 }
 
 pub fn fail(text: &str) {
@@ -124,6 +139,20 @@ pub fn register(e: &Entry) -> windows::core::Result<()> {
         let _ = RegCloseKey(key);
     }
     result
+}
+
+/// Where an earlier install put the app, from its "Installed apps" entry.
+pub fn installed_at(key: &str) -> Option<PathBuf> {
+    let path = wide(&format!(r"{UNINSTALL_ROOT}\{key}"));
+    let mut buf = [0u16; 1024];
+    let mut len = (buf.len() * 2) as u32;
+    // SAFETY: reads one string value into a buffer of the size we pass.
+    unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, PCWSTR(path.as_ptr()), w!("InstallLocation"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len)).ok().ok()?;
+    }
+    let chars = (len as usize / 2).saturating_sub(1);
+    let dir = PathBuf::from(String::from_utf16_lossy(&buf[..chars]));
+    dir.join(crate::setup::APP_EXE).is_file().then_some(dir)
 }
 
 pub fn unregister(key: &str) {
