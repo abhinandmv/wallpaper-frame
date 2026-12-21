@@ -37,7 +37,7 @@ use windows::Win32::UI::Shell::{
     SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows_core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
+use windows_core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 use wf_web::serve::Reply;
 use wf_web::{WebError, WebResult};
 
@@ -291,13 +291,21 @@ impl Inner {
         *self.thumbs.borrow_mut() = state
             .items
             .iter()
+            .chain(&state.workshop)
             .filter_map(|i| Some((i.id.clone(), source_for(i)?)))
             .collect();
     }
 
-    fn on_message(&self, json: &str) {
+    /// `files` are the paths of files the page sent along (dropped on it).
+    fn on_message(&self, json: &str, files: Vec<String>) {
         let reply = match parse_incoming(json) {
-            Ok(Incoming { seq, req }) => IpcReply { seq, res: self.answer(req) },
+            Ok(Incoming { seq, mut req }) => {
+                // Paths only ever come from real dropped files, never from the page's text.
+                if let Request::AddWallpapers { paths } = &mut req {
+                    *paths = files;
+                }
+                IpcReply { seq, res: self.answer(req) }
+            }
             Err((Some(seq), message)) => IpcReply { seq, res: Response::Error { message } },
             Err((None, _)) => return,
         };
@@ -668,7 +676,6 @@ fn configure(
     controller: &ICoreWebView2Controller,
     theme: &Theme,
 ) -> WebResult<ICoreWebView2> {
-    use windows_core::Interface;
     // Event closures hold a Weak so the window, not WebView2, owns `Inner`.
     let weak = Rc::downgrade(inner);
     let _ = env;
@@ -728,7 +735,7 @@ fn configure(
                 let mut json = PWSTR::null();
                 args.WebMessageAsJson(&mut json)?;
                 let json = CoTaskMemPWSTR::from(json).to_string();
-                inner.on_message(&json);
+                inner.on_message(&json, dropped_files(&args));
                 Ok(())
             })),
             &mut token,
@@ -756,6 +763,29 @@ fn configure(
             &mut token,
         )?;
         Ok(webview)
+    }
+}
+
+/// Paths of the `File` objects the page passed to `postMessageWithAdditionalObjects`.
+fn dropped_files(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Vec<String> {
+    // SAFETY: COM calls on the live event args during their callback; each path string is
+    // copied and freed by CoTaskMemPWSTR.
+    unsafe {
+        let Ok(objects) = args.cast::<ICoreWebView2WebMessageReceivedEventArgs2>().and_then(|a| a.AdditionalObjects()) else {
+            return Vec::new();
+        };
+        let mut count = 0;
+        if objects.Count(&mut count).is_err() {
+            return Vec::new();
+        }
+        (0..count)
+            .filter_map(|i| {
+                let file = objects.GetValueAtIndex(i).ok()?.cast::<ICoreWebView2File>().ok()?;
+                let mut path = PWSTR::null();
+                file.Path(&mut path).ok()?;
+                Some(CoTaskMemPWSTR::from(path).to_string()).filter(|p| !p.is_empty())
+            })
+            .collect()
     }
 }
 

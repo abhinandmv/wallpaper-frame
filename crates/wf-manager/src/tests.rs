@@ -9,7 +9,7 @@ fn bmp(w: u32, h: u32) -> Vec<u8> {
     crate::demo::sample_bmp(w, h, 128)
 }
 
-use crate::guard::{Refusal, check_deletable, check_deletable_with, thumb_key};
+use crate::guard::{Refusal, check_deletable, check_deletable_with, thumb_key, thumb_key_for};
 use crate::ipc::*;
 use crate::palette::{Rgb, Theme, contrast, derive_palette, system_accent};
 use crate::serve::{Route, route, serve, thumb_url};
@@ -60,11 +60,16 @@ fn every_request() -> Vec<Request> {
         Request::SetProperty { id: "wf-1".into(), key: "rain".into(), value: json!(0.5) },
         Request::SetProperty { id: "wf-1".into(), key: "tint".into(), value: json!("#40c0a0") },
         Request::ResetProperties { id: "wf-1".into() },
+        Request::SetSpeed { id: "wf-1".into(), speed: Some(0.25) },
+        Request::SetSpeed { id: "wf-1".into(), speed: None },
         Request::SaveSettings { settings },
         Request::SetPaused { paused: true },
         Request::SetPauseMaximized { on: true },
-        Request::AddLibraryFolder { path: r"D:\Walls".into() },
-        Request::RemoveLibraryFolder { path: r"D:\Walls".into() },
+        Request::SetLibraryFolder { path: r"D:\Walls".into() },
+        Request::OpenLibraryFolder,
+        Request::OpenSteamStore,
+        Request::AddWallpapers { paths: vec![r"C:\a.mp4".into()] },
+        Request::AddWallpapers { paths: Vec::new() },
         Request::OpenFolder { id: "wf-1".into() },
         Request::PickPath { pick: PickKind::Folder },
         Request::PickPath { pick: PickKind::Exe },
@@ -230,11 +235,35 @@ fn delete_guard_blocks_system_paths_traversal_and_outside() {
             "{root}"
         );
     }
-    // Real environment: the Windows folder and our own downloads folder itself.
-    let real_managed = crate::guard::downloads_dir();
-    assert!(check_deletable(Path::new(r"C:\Windows"), &real_managed).is_err());
-    assert!(check_deletable(&real_managed, &real_managed).is_err());
-    assert!(check_deletable(&real_managed.join("123456"), &real_managed).is_ok());
+    // Real environment, with the default wallpaper folder as the root.
+    let folder = Path::new(r"C:\Users\me\Pictures\wallpaper frame");
+    assert!(check_deletable(Path::new(r"C:\Windows"), folder).is_err());
+    assert!(check_deletable(folder, folder).is_err(), "never the folder itself");
+    assert!(check_deletable(&folder.join("Downloads").join("peak.jpg"), folder).is_ok());
+    assert!(check_deletable(Path::new(r"C:\Users\me\Pictures\holiday.jpg"), folder).is_err(), "personal photos next to it");
+}
+
+#[test]
+fn thumbnail_pruning_keeps_current_items_and_removes_the_rest() {
+    let s = Scratch::new("prune");
+    let cache = s.0.join("thumbs");
+    let kept_src = s.put("walls/sea.bmp", &bmp(8, 8));
+    let gone_src = s.put("photos/me.bmp", &bmp(8, 8));
+    let info = |p: &Path| WallpaperInfo { entry: Some(p.to_string_lossy().into_owned()), ..WallpaperInfo::default() };
+    let (kept, gone) = (info(&kept_src), info(&gone_src));
+    for i in [&kept, &gone] {
+        crate::thumbs::cached_thumbnail(&source_for(i).unwrap(), &cache).expect("thumbnail made");
+    }
+    let partial = s.put("thumbs/0000000000000000.1234.tmp", b"half");
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 3);
+
+    assert_eq!(crate::thumbs::prune_cache(&cache, [&kept]), 1);
+    let left: Vec<_> = std::fs::read_dir(&cache).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+    let kept_key = thumb_key_for(&kept_src).unwrap();
+    assert!(left.contains(&kept_key), "{left:?}");
+    assert!(!left.contains(&thumb_key_for(&gone_src).unwrap()), "{left:?}");
+    assert!(partial.is_file(), "an unfinished thumbnail is left alone");
+    assert_eq!(crate::thumbs::prune_cache(&s.0.join("missing"), [&kept]), 0);
 }
 
 #[test]
@@ -459,4 +488,23 @@ fn extracts_a_jpeg_frame_from_a_local_video() {
     let jpeg = std::fs::read(&out).unwrap();
     assert!(jpeg.starts_with(&[0xff, 0xd8, 0xff]));
     assert!(jpeg.len() > 2048, "frame too small: {} bytes", jpeg.len());
+}
+
+#[test]
+fn property_labels_are_readable() {
+    use crate::ipc::friendly_label;
+    let l = |key: &str, control: &str, raw: &str| friendly_label(key, control, raw);
+    assert_eq!(l("schemecolor", "color", "ui_browse_properties_scheme_color").0, "Scheme colour");
+    assert_eq!(l("ui_browse_properties_scheme_color", "color", "").0, "Scheme colour");
+    // Only an image or a link: the key in words instead (headings disappear).
+    let img = r#"<img src="http://i0.hdslb.com/bfs/archive/c8fd97aa.png">"#;
+    assert_eq!(l("rain_amount", "slider", img).0, "Rain amount");
+    assert_eq!(l("promo", "text", "imgsrchttpi0hdslbcombfsarchivec8fd97").0, "");
+    assert_eq!(l("showClock", "bool", "").0, "Show clock");
+    // Long text is cut, with the full text kept for a tooltip.
+    let long = "Follow me for more wallpapers like this one and leave a like if you enjoyed it please";
+    let (short, full) = l("info", "text", long);
+    assert!(short.ends_with('…') && short.chars().count() <= 60, "{short}");
+    assert_eq!(full, long);
+    assert_eq!(l("speed", "slider", "<b>Drift</b> speed"), ("Drift speed".to_string(), String::new()));
 }

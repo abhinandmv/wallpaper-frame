@@ -65,14 +65,19 @@ pub fn assets_dir(library: &Path) -> PathBuf {
         .join("assets")
 }
 
-/// Existing workshop folders across all libraries of the Steam install at `steam_root`.
-pub fn workshop_dirs_in(steam_root: &Path) -> Vec<PathBuf> {
+/// The Steam folder itself plus every library `libraryfolders.vdf` lists.
+fn libraries(steam_root: &Path) -> Vec<PathBuf> {
     let vdf = std::fs::read_to_string(steam_root.join("steamapps").join("libraryfolders.vdf"))
         .unwrap_or_default();
     let mut libs = vec![steam_root.to_path_buf()];
     libs.extend(parse_library_folders(&vdf));
+    libs
+}
+
+/// Existing workshop folders across all libraries of the Steam install at `steam_root`.
+pub fn workshop_dirs_in(steam_root: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
-    for lib in libs {
+    for lib in libraries(steam_root) {
         let dir = workshop_dir(&lib);
         if dir.is_dir() && !out.iter().any(|d| same_path(d, &dir)) {
             out.push(dir);
@@ -88,8 +93,53 @@ fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Steam install folder from `HKCU\Software\Valve\Steam\SteamPath`.
+/// Why there may be no Workshop wallpapers, from the most basic missing piece up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SteamStatus {
+    /// Steam isn't installed.
+    NoSteam,
+    /// Steam is, but Wallpaper Engine isn't in any of its libraries.
+    NoWallpaperEngine,
+    /// Wallpaper Engine is installed but no Workshop item is downloaded yet.
+    NoItems,
+    /// Workshop wallpapers are there.
+    #[default]
+    Ready,
+}
+
+/// [`SteamStatus`] for the Steam install at `steam_root` (`None` = no Steam).
+pub fn steam_status_in(steam_root: Option<&Path>) -> SteamStatus {
+    let Some(root) = steam_root.filter(|r| r.is_dir()) else {
+        return SteamStatus::NoSteam;
+    };
+    let libs = libraries(root);
+    let has_we = libs.iter().any(|lib| {
+        let apps = lib.join("steamapps");
+        apps.join(format!("appmanifest_{WE_APP_ID}.acf")).is_file()
+            || apps.join("common").join("wallpaper_engine").is_dir()
+    });
+    if !has_we {
+        return SteamStatus::NoWallpaperEngine;
+    }
+    let has_items = libs
+        .iter()
+        .any(|lib| std::fs::read_dir(workshop_dir(lib)).is_ok_and(|mut d| d.next().is_some()));
+    if has_items { SteamStatus::Ready } else { SteamStatus::NoItems }
+}
+
+/// [`SteamStatus`] of this PC's Steam.
+pub fn steam_status() -> SteamStatus {
+    steam_status_in(steam_root().as_deref())
+}
+
+/// Steam install folder from `HKCU\Software\Valve\Steam\SteamPath`. The `WF_STEAM_ROOT`
+/// environment variable replaces it (for tests; a missing folder there means "no Steam").
 pub fn steam_root() -> Option<PathBuf> {
+    if let Some(fake) = std::env::var_os("WF_STEAM_ROOT").filter(|v| !v.is_empty()) {
+        let fake = PathBuf::from(fake);
+        return fake.is_dir().then_some(fake);
+    }
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
     use windows::core::w;
 
@@ -197,6 +247,31 @@ mod tests {
         );
         // No vdf at all still checks the Steam folder itself.
         assert!(workshop_dirs_in(&s.0.join("nowhere")).is_empty());
+    }
+
+    #[test]
+    fn status_explains_what_is_missing() {
+        let s = Scratch::new("status");
+        let root = s.0.join("Steam");
+        let lib2 = s.0.join("Games");
+        assert_eq!(steam_status_in(None), SteamStatus::NoSteam);
+        assert_eq!(steam_status_in(Some(&root)), SteamStatus::NoSteam, "folder gone");
+        std::fs::create_dir_all(root.join("steamapps")).unwrap();
+        assert_eq!(steam_status_in(Some(&root)), SteamStatus::NoWallpaperEngine);
+        // Wallpaper Engine installed in a second library, found through libraryfolders.vdf.
+        let esc = lib2.display().to_string().replace('\\', "\\\\");
+        s.put("Steam/steamapps/libraryfolders.vdf", &format!("\"libraryfolders\" {{ \"1\" {{ \"path\" \"{esc}\" }} }}"));
+        s.put("Games/steamapps/appmanifest_431960.acf", "\"AppState\" {}");
+        assert_eq!(steam_status_in(Some(&root)), SteamStatus::NoItems);
+        std::fs::create_dir_all(workshop_dir(&lib2)).unwrap();
+        assert_eq!(steam_status_in(Some(&root)), SteamStatus::NoItems, "empty workshop folder");
+        std::fs::create_dir_all(workshop_dir(&lib2).join("123")).unwrap();
+        assert_eq!(steam_status_in(Some(&root)), SteamStatus::Ready);
+        // The program folder alone also counts as installed.
+        let other = s.0.join("Other");
+        std::fs::create_dir_all(other.join("steamapps").join("common").join("wallpaper_engine")).unwrap();
+        assert_eq!(steam_status_in(Some(&other)), SteamStatus::NoItems);
+        let _ = steam_status();
     }
 
     #[test]

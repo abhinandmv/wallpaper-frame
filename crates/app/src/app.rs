@@ -112,6 +112,10 @@ pub struct App {
     /// Everything the last scan found, and the manager's view of it.
     catalog: Vec<wf_library::Item>,
     infos: Vec<wf_manager::ipc::WallpaperInfo>,
+    /// Installed Workshop items as the manager's Workshop page shows them.
+    workshop_infos: Vec<wf_manager::ipc::WallpaperInfo>,
+    /// Why the Workshop may be empty.
+    steam: wf_library::SteamStatus,
     hub: hub::Hub,
     hotkeys: Option<Hotkeys>,
     approvals: Approvals,
@@ -136,7 +140,7 @@ impl App {
     pub fn new(tray: HWND, settings: Settings, settings_path: Option<PathBuf>) -> std::io::Result<Self> {
         let worker = Supervisor::start(WorkerSpec::current_exe()?)?;
         let hotkeys = settings.hotkeys.then(|| hotkeys::register(Some(tray)));
-        let scan = library::scan_in_background(settings.library_folders.clone());
+        let scan = library::scan_in_background(settings.library_dir(), wf_manager::guard::thumbs_dir());
         let approvals = Approvals::load(settings_path.as_ref().and_then(|p| Some(p.parent()?.join("approved-apps.json"))));
         let adapters = wf_quality::list_adapters().unwrap_or_default().into_iter().filter(|a| !a.software).collect();
         let mut app = Self {
@@ -156,6 +160,8 @@ impl App {
             library_scan: Some(scan),
             catalog: Vec::new(),
             infos: Vec::new(),
+            workshop_infos: Vec::new(),
+            steam: wf_library::SteamStatus::default(),
             hub: hub::Hub::new(tray),
             hotkeys,
             approvals,
@@ -408,12 +414,8 @@ impl App {
         match cmd {
             Cmd::Menu => return self.menu(),
             Cmd::Manager => self.open_manager(),
-            Cmd::Choose => {
-                if let Some(p) = system::choose_file().map(live::resolve_pick) {
-                    let key = self.pick_target();
-                    self.set_wallpaper(p, &key);
-                }
-            }
+            // Copied into the wallpaper folder, then shown.
+            Cmd::Choose => self.add_wallpapers(Vec::new(), true),
             Cmd::Reattach => {
                 tray::add_icon(self.tray); // Explorer restarted: our tray icon is gone too
                 self.reattach();
@@ -453,11 +455,7 @@ impl App {
         let Some(pick) = tray::show_menu(self.tray, &state) else { return true };
         match pick {
             Pick::Manager => self.open_manager(),
-            Pick::Import => {
-                if let Some(p) = system::choose_import() {
-                    self.import(p.into());
-                }
-            }
+            Pick::Add => self.add_wallpapers(Vec::new(), false),
             Pick::Choose => return self.handle(Cmd::Choose),
             Pick::Library(i) => {
                 if let Some(e) = self.library.as_ref().and_then(|l| l.get(i)) {

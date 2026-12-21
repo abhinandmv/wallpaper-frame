@@ -37,7 +37,8 @@ enum Done {
     Online(RemoteQuery, Result<PicturePage, String>),
     Progress { key: String, done: u64, total: u64 },
     Downloaded { key: String, result: Result<PathBuf, String> },
-    Imported(Result<wf_import::ImportReport, String>),
+    /// Files copied into the wallpaper folder; `set` is the screens key to show the first on.
+    Added { added: library::Added, set: Option<String> },
     Subscriptions(wf_workshop::Changes),
     UpdateChecked { manual: bool, result: Result<Option<wf_update::ReleaseInfo>, String> },
     UpdateDownloaded(Result<wf_update::Staged, String>),
@@ -166,6 +167,8 @@ impl App {
             return;
         }
         self.hub.manager = None;
+        // Wallpaper Engine may have been installed (or removed) since the last look.
+        self.steam = wf_library::steam_status();
         self.publish();
         let bridge = Bridge { inbox: self.hub.inbox.clone(), snapshot: self.hub.snapshot.clone() };
         match Manager::open(None, Box::new(bridge)) {
@@ -188,10 +191,12 @@ impl App {
     fn page_state(&self) -> State {
         let s = &self.settings;
         State {
-            items: self.infos.iter().map(|i| manage::with_values(i.clone(), s.property_values.get(&i.id))).collect(),
+            items: self.infos.iter().map(|i| manage::with_values(i.clone(), s)).collect(),
             monitors: wf_manager::monitors(),
             settings: manage::to_page(s, &self.catalog, &self.fill()),
-            library_folders: s.library_folders.clone(),
+            library_folder: s.library_dir().to_string_lossy().into_owned(),
+            workshop: self.workshop_infos.iter().map(|i| manage::with_values(i.clone(), s)).collect(),
+            steam: self.steam,
             favourites: s.favourites.clone(),
             paused: self.user_paused,
             pause_maximized: s.pause_maximized,
@@ -228,18 +233,38 @@ impl App {
     }
 
     pub(super) fn rescan(&mut self) {
-        self.library_scan = Some(library::scan_in_background(self.settings.library_folders.clone()));
+        self.library_scan = Some(library::scan_in_background(self.settings.library_dir(), wf_manager::guard::thumbs_dir()));
+    }
+
+    /// Copies `paths` (asking with a file dialog when empty) into the wallpaper folder on a
+    /// worker thread. With `set`, the first one becomes the wallpaper where the user is.
+    pub(super) fn add_wallpapers(&mut self, paths: Vec<PathBuf>, set: bool) {
+        let paths = if paths.is_empty() {
+            let owner = self.hub.manager.as_ref().filter(|m| m.is_open()).map(Manager::hwnd);
+            system::choose_wallpapers(owner, !set).into_iter().map(PathBuf::from).collect()
+        } else {
+            paths
+        };
+        if paths.is_empty() {
+            return;
+        }
+        let folder = self.settings.library_dir();
+        let set = set.then(|| self.pick_target());
+        self.hub.spawn("add wallpapers", move |_| Done::Added { added: library::add_files(&paths, &folder), set });
     }
 
     /// A finished library scan.
     pub(super) fn scanned(&mut self, scan: library::Scan) {
-        self.library = Some(library::menu_entries(&scan.items));
-        self.catalog = scan.items;
+        self.library = Some(library::menu_entries(&scan.library));
+        // Workshop items aren't in the Library, but they can still be shown and set up.
+        self.catalog = scan.library.into_iter().chain(scan.workshop).collect();
         self.infos = scan.infos;
+        self.workshop_infos = scan.workshop_infos;
+        self.steam = scan.steam;
         self.library_scan = None;
         self.publish();
         if std::mem::take(&mut self.hub.announce_scan) {
-            let found = self.catalog.len() as u32;
+            let found = self.infos.len() as u32;
             self.hub.push(Event::ScanFinished { found, warnings: scan.warnings });
         }
     }
@@ -315,7 +340,7 @@ impl App {
         if matches!(req, Request::ScanLibrary) {
             self.hub.announce_scan = true;
         }
-        let managed = library::downloads_dir();
+        let managed = self.settings.library_dir();
         let fill = self.fill();
         let effects = manage::plan(req, &mut self.settings, &self.catalog, &managed, &fill)?;
         for e in effects {
@@ -367,6 +392,9 @@ impl App {
                 Done::Workshop(q, page)
             }),
             Effect::OpenInSteam { id, subscribe } => {
+                if let Some(reason) = manage::subscribe_blocked(self.steam) {
+                    return Err(reason.into());
+                }
                 wf_workshop::open_in_steam(&id).map_err(|e| format!("Couldn't open Steam: {e}"))?;
                 let what = if subscribe { "Subscribe" } else { "Unsubscribe" };
                 self.notice(NoticeLevel::Info, &format!("{what} in Steam; your library follows once Steam is done."));
@@ -384,6 +412,7 @@ impl App {
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.hub.downloads.insert(key.clone(), cancel.clone());
                 let wake = self.hub.wake;
+                let dir = library::downloads_dir(&self.settings.library_dir());
                 self.hub.spawn("download", move |tx| {
                     let mut last: Option<Instant> = None;
                     let mut progress = |done: u64, total: Option<u64>| {
@@ -393,10 +422,21 @@ impl App {
                             wake_up(wake);
                         }
                     };
-                    let result = wf_workshop::download_picture(&picture, &library::online_dir(), &mut progress, &cancel)
+                    let result = wf_workshop::download_picture(&picture, &dir, &mut progress, &cancel)
                         .map_err(|e| e.to_string());
                     Done::Downloaded { key, result }
                 });
+            }
+            Effect::AddWallpapers(paths) => self.add_wallpapers(paths, false),
+            Effect::OpenDir(dir) => {
+                std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
+                system::open(&dir.to_string_lossy())?;
+            }
+            Effect::OpenSteamStore => {
+                let url = manage::store_url(self.steam);
+                if system::open(url).is_err() {
+                    system::open(manage::STORE_PAGE)?;
+                }
             }
             Effect::Cancel(key) => {
                 if let Some(flag) = self.hub.downloads.get(&key) {
@@ -431,14 +471,6 @@ impl App {
         self.next_probe = Instant::now();
     }
 
-    /// Imports a file the user picked, on a worker thread.
-    pub(super) fn import(&mut self, source: PathBuf) {
-        self.hub.spawn("import", move |_| {
-            let options = wf_import::ImportOptions { library: library::imports_dir(), ..Default::default() };
-            Done::Imported(wf_import::import(&source, &options).map_err(|e| e.to_string()))
-        });
-    }
-
     fn finished(&mut self, done: Done) {
         match done {
             Done::Workshop(query, Ok(page)) => {
@@ -451,7 +483,7 @@ impl App {
                 for p in &page.items {
                     self.hub.pictures.insert(format!("{}:{}", p.source.name(), p.id), p.clone());
                 }
-                let page = manage::online_page(query, &page, &library::online_dir());
+                let page = manage::online_page(query, &page, &library::downloads_dir(&self.settings.library_dir()));
                 self.hub.push(Event::OnlineResults { page });
             }
             Done::Workshop(query, Err(e)) | Done::Online(query, Err(e)) => {
@@ -477,15 +509,19 @@ impl App {
                 };
                 self.hub.push(Event::DownloadFinished { key, id, error });
             }
-            Done::Imported(Ok(report)) => {
-                self.rescan();
-                let mut text = format!("Imported \"{}\" into your library.", report.title);
-                if !report.warnings.is_empty() {
-                    text.push_str(&format!(" ({} files skipped)", report.warnings.len()));
+            Done::Added { added, set } => {
+                if !added.added.is_empty() {
+                    self.rescan();
+                    let n = added.added.len();
+                    self.notice(NoticeLevel::Info, &format!("Added {n} wallpaper{} to your wallpaper folder.", if n == 1 { "" } else { "s" }));
                 }
-                self.notice(NoticeLevel::Info, &text);
+                if !added.errors.is_empty() {
+                    self.notice(NoticeLevel::Error, &format!("Couldn't add {}", added.errors.join("; ")));
+                }
+                if let (Some(key), Some(path)) = (set, added.added.first().and_then(|p| library::playable(p))) {
+                    self.set_wallpaper(path, &key);
+                }
             }
-            Done::Imported(Err(e)) => self.notice(NoticeLevel::Error, &format!("Couldn't import: {e}")),
             Done::UpdateChecked { manual, result } => {
                 self.hub.update_busy = false;
                 let configured = manage::updates_configured();

@@ -15,6 +15,7 @@ use wf_workshop::{
 };
 
 use crate::plan::ALL_SCREENS;
+use wf_library::SteamStatus;
 
 /// Something the app has to do after a request changed (or didn't change) the settings.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +38,12 @@ pub enum Effect {
     OnlineSearch(RemoteQuery),
     Download { source: String, id: String },
     Cancel(String),
+    /// Copy these files into the wallpaper folder; empty asks with a file dialog first.
+    AddWallpapers(Vec<PathBuf>),
+    /// Open a folder in Explorer.
+    OpenDir(PathBuf),
+    /// Open [`store_url`] for the current Steam state.
+    OpenSteamStore,
     CheckUpdates,
     InstallUpdate,
 }
@@ -71,7 +78,7 @@ pub fn plan(
         Request::DeleteItem { id } => {
             let path = own_path(find(&id)?);
             wf_manager::guard::check_deletable(&path, managed)
-                .map_err(|_| "Only wallpapers that wallpaper frame downloaded or imported can be deleted.".to_string())?;
+                .map_err(|_| "Only wallpapers inside your wallpaper folder can be deleted.".to_string())?;
             vec![Effect::Recycle { path, id }]
         }
         Request::SetProperty { id, key, value } => {
@@ -102,8 +109,15 @@ pub fn plan(
                 .collect();
             live_update(item, defaults).into_iter().chain([Effect::Save]).collect()
         }
+        Request::SetSpeed { id, speed } => {
+            let entry = find(&id)?.entry.as_ref().ok_or_else(|| "This wallpaper has no file to show.".to_string())?;
+            s.set_speed_tweak(&entry.to_string_lossy(), speed);
+            vec![Effect::Save]
+        }
         Request::SaveSettings { settings } => {
             let mut new = from_page(settings, items, fill);
+            // Changed only by SetLibraryFolder, so a late save from the page can't undo it.
+            new.library_folder = s.library_folder.clone();
             new.tidy();
             let old = std::mem::replace(s, new);
             vec![Effect::Settings(Box::new(old))]
@@ -113,18 +127,17 @@ pub fn plan(
             s.pause_maximized = on;
             vec![Effect::Save, Effect::Probe]
         }
-        Request::AddLibraryFolder { path } => {
-            if !Path::new(&path).is_absolute() {
+        Request::SetLibraryFolder { path } => {
+            if !Path::new(path.trim()).is_absolute() {
                 return Err("Choose a folder with a full path.".into());
             }
-            s.library_folders.push(path);
+            s.library_folder = Some(path);
             s.tidy();
             vec![Effect::Save, Effect::Rescan]
         }
-        Request::RemoveLibraryFolder { path } => {
-            s.library_folders.retain(|f| *f != path);
-            vec![Effect::Save, Effect::Rescan]
-        }
+        Request::OpenLibraryFolder => vec![Effect::OpenDir(s.library_dir())],
+        Request::AddWallpapers { paths } => vec![Effect::AddWallpapers(paths.into_iter().map(PathBuf::from).collect())],
+        Request::OpenSteamStore => vec![Effect::OpenSteamStore],
         Request::OpenFolder { id } => vec![Effect::Reveal(own_path(find(&id)?))],
         Request::CheckUpdates => vec![Effect::CheckUpdates],
         Request::InstallUpdate => vec![Effect::InstallUpdate],
@@ -246,9 +259,11 @@ pub fn from_page(mut page: Settings, items: &[Item], fill: &BTreeMap<String, Str
 
 // ---- user properties ----
 
-/// The page's view of an item with the user's stored values in place of the defaults.
-pub fn with_values(mut info: WallpaperInfo, stored: Option<&Map<String, Value>>) -> WallpaperInfo {
-    let Some(stored) = stored else { return info };
+/// The page's view of an item with the user's stored values and own speed in place of the
+/// defaults.
+pub fn with_values(mut info: WallpaperInfo, s: &Settings) -> WallpaperInfo {
+    info.speed = info.entry.as_ref().and_then(|e| s.speed_tweaks.get(e)).copied();
+    let Some(stored) = s.property_values.get(&info.id) else { return info };
     for p in &mut info.properties {
         let Some(v) = stored.get(&p.key) else { continue };
         let shown = if p.control == "color" {
@@ -367,6 +382,29 @@ pub fn online_page(query: RemoteQuery, page: &PicturePage, dir: &Path) -> Remote
     RemotePage { query, items, more: page.has_more }
 }
 
+/// Where the user gets what the Workshop needs: Steam itself, else Wallpaper Engine.
+pub fn store_url(status: SteamStatus) -> &'static str {
+    match status {
+        SteamStatus::NoSteam => "https://store.steampowered.com/about/",
+        _ => "steam://store/431960",
+    }
+}
+
+/// Wallpaper Engine's store page in the browser, for when `steam://` doesn't open.
+pub const STORE_PAGE: &str = "https://store.steampowered.com/app/431960/";
+
+/// Why subscribing can't work here, if it can't: without Steam or Wallpaper Engine, Steam
+/// never downloads the item, so sending the user there would just look broken.
+pub fn subscribe_blocked(status: SteamStatus) -> Option<&'static str> {
+    match status {
+        SteamStatus::NoSteam => Some("Steam isn't installed. Workshop wallpapers come through Steam."),
+        SteamStatus::NoWallpaperEngine => Some(
+            "Wallpaper Engine isn't installed on this PC. Steam only downloads Workshop wallpapers for people who own Wallpaper Engine.",
+        ),
+        SteamStatus::NoItems | SteamStatus::Ready => None,
+    }
+}
+
 /// Text for the user when Steam added, updated or removed workshop wallpapers.
 pub fn subscription_notice(c: &wf_workshop::Changes) -> Option<String> {
     let parts: Vec<String> = [(c.added.len(), "added"), (c.updated.len(), "updated"), (c.removed.len(), "removed")]
@@ -455,12 +493,12 @@ mod tests {
     }
 
     #[test]
-    fn delete_is_refused_outside_our_downloads() {
+    fn delete_is_refused_outside_the_wallpaper_folder() {
         let (d, items, managed) = library("delete");
         let mut s = Settings::default();
         let sea = by_title(&items, "sea").id.clone();
         let err = run(Request::DeleteItem { id: sea }, &mut s, &items, &managed).unwrap_err();
-        assert!(err.contains("Only wallpapers"), "{err}");
+        assert!(err.contains("wallpaper folder"), "{err}");
         let web = by_title(&items, "Glow").id.clone();
         assert!(run(Request::DeleteItem { id: web }, &mut s, &items, &managed).is_err(), "project folders outside too");
         let peak = by_title(&items, "peak");
@@ -488,7 +526,7 @@ mod tests {
 
         // The page sees the stored values, colours as hex.
         let info = WallpaperInfo::from_item(web, &managed);
-        let shown = with_values(info, s.property_values.get(&web.id));
+        let shown = with_values(info, &s);
         let value = |k: &str| shown.properties.iter().find(|p| p.key == k).unwrap().value.clone();
         assert_eq!((value("speed"), value("tint")), (json!(7), json!("#ff0000")));
 
@@ -502,6 +540,24 @@ mod tests {
         let Effect::Properties { changes, .. } = &fx[0] else { panic!("{fx:?}") };
         assert_eq!((changes["speed"].clone(), changes["tint"].clone()), (json!({ "value": 2 }), json!({ "value": "0 0 1" })));
         assert_eq!(merged_properties(&web.folder, &s.property_values)["speed"], json!({ "value": 2 }));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn speed_is_kept_per_wallpaper_and_shown_on_the_page() {
+        let (d, items, managed) = library("speed");
+        let mut s = Settings { speed: 0.5, ..Settings::default() };
+        let sea = by_title(&items, "sea");
+        let path = sea.entry.as_ref().unwrap().to_string_lossy().into_owned();
+        let set = |speed| Request::SetSpeed { id: sea.id.clone(), speed };
+        assert_eq!(run(set(Some(0.1)), &mut s, &items, &managed).unwrap(), [Effect::Save]);
+        assert_eq!((s.speed_for(&path), s.speed), (0.1, 0.5), "global speed untouched");
+        let info = with_values(WallpaperInfo::from_item(sea, &managed), &s);
+        assert_eq!(info.speed, Some(0.1));
+        run(set(None), &mut s, &items, &managed).unwrap();
+        assert_eq!(s.speed_for(&path), 0.5);
+        assert_eq!(with_values(WallpaperInfo::from_item(sea, &managed), &s).speed, None);
+        assert!(run(Request::SetSpeed { id: "gone".into(), speed: Some(1.0) }, &mut s, &items, &managed).is_err());
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -544,12 +600,19 @@ mod tests {
         assert_eq!(run(Request::SetPaused { paused: true }, &mut s, &[], m).unwrap(), [Effect::Paused(true)]);
         assert_eq!(run(Request::SetPauseMaximized { on: true }, &mut s, &[], m).unwrap(), [Effect::Save, Effect::Probe]);
         assert!(s.pause_maximized);
-        run(Request::AddLibraryFolder { path: r"D:\Walls".into() }, &mut s, &[], m).unwrap();
-        run(Request::AddLibraryFolder { path: r"d:\walls\".into() }, &mut s, &[], m).unwrap();
-        assert_eq!(s.library_folders, [r"D:\Walls"]);
-        assert!(run(Request::AddLibraryFolder { path: "relative".into() }, &mut s, &[], m).is_err());
-        run(Request::RemoveLibraryFolder { path: r"D:\Walls".into() }, &mut s, &[], m).unwrap();
-        assert!(s.library_folders.is_empty());
+        let set = |p: &str| Request::SetLibraryFolder { path: p.into() };
+        assert_eq!(run(set(r" D:\Walls "), &mut s, &[], m).unwrap(), [Effect::Save, Effect::Rescan]);
+        assert_eq!(s.library_dir(), PathBuf::from(r"D:\Walls"));
+        assert!(run(set("relative"), &mut s, &[], m).is_err());
+        assert_eq!(s.library_folder.as_deref(), Some(r"D:\Walls"), "a bad path changes nothing");
+        assert_eq!(run(Request::OpenLibraryFolder, &mut s, &[], m).unwrap(), [Effect::OpenDir(PathBuf::from(r"D:\Walls"))]);
+        // A save from the page never moves the wallpaper folder.
+        let page = Settings { library_folder: Some(r"E:\Old".into()), ..s.clone() };
+        run(Request::SaveSettings { settings: page }, &mut s, &[], m).unwrap();
+        assert_eq!(s.library_folder.as_deref(), Some(r"D:\Walls"));
+        let add = Request::AddWallpapers { paths: vec![r"C:\a.mp4".into()] };
+        assert_eq!(run(add, &mut s, &[], m).unwrap(), [Effect::AddWallpapers(vec![PathBuf::from(r"C:\a.mp4")])]);
+        assert_eq!(run(Request::OpenSteamStore, &mut s, &[], m).unwrap(), [Effect::OpenSteamStore]);
         assert_eq!(run(Request::CheckUpdates, &mut s, &[], m).unwrap(), [Effect::CheckUpdates]);
         assert_eq!(run(Request::InstallUpdate, &mut s, &[], m).unwrap(), [Effect::InstallUpdate]);
         assert!(run(Request::WorkshopSubscribe { id: "../x".into() }, &mut s, &[], m).is_err());
@@ -559,6 +622,18 @@ mod tests {
         );
         let bad = RemoteQuery { source: "evil".into(), ..RemoteQuery::default() };
         assert!(run(Request::OnlineSearch { query: bad }, &mut s, &[], m).is_err());
+    }
+
+    #[test]
+    fn steam_problems_explain_themselves() {
+        assert_eq!(store_url(SteamStatus::NoSteam), "https://store.steampowered.com/about/");
+        for s in [SteamStatus::NoWallpaperEngine, SteamStatus::NoItems, SteamStatus::Ready] {
+            assert_eq!(store_url(s), "steam://store/431960");
+        }
+        assert!(subscribe_blocked(SteamStatus::NoSteam).unwrap().contains("Steam isn't installed"));
+        assert!(subscribe_blocked(SteamStatus::NoWallpaperEngine).unwrap().contains("Wallpaper Engine isn't installed"));
+        assert_eq!(subscribe_blocked(SteamStatus::NoItems), None, "subscribing is how the first item arrives");
+        assert_eq!(subscribe_blocked(SteamStatus::Ready), None);
     }
 
     #[test]

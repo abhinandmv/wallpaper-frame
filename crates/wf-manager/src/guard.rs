@@ -10,10 +10,6 @@ pub fn data_root() -> PathBuf {
         .join("wallpaper-frame")
 }
 
-/// The only folder whose items "Delete from library" may remove.
-pub fn downloads_dir() -> PathBuf {
-    data_root().join("downloads")
-}
 
 /// Cached thumbnails.
 pub fn thumbs_dir() -> PathBuf {
@@ -95,7 +91,7 @@ pub fn check_deletable_with(path: &Path, managed: &Path, protected: &[PathBuf]) 
     }
 }
 
-/// May `path` be deleted? It must be strictly inside `managed` (our downloads folder) after
+/// May `path` be deleted? It must be strictly inside `managed` (the wallpaper folder) after
 /// resolving links, and nothing may point into a system folder.
 pub fn check_deletable(path: &Path, managed: &Path) -> Result<(), Refusal> {
     let protected = protected_dirs();

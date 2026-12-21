@@ -704,6 +704,7 @@ dependencies = [
  "wf-render",
  "wf-scene",
  "wf-script",
+ "wf-settings",
  "wf-shader",
 ]
 

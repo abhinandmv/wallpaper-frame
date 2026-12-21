@@ -94,7 +94,7 @@ fn manager_window_answers_the_page_and_frees_webview2_on_close() {
         visible: false,
         timeout: Duration::from_secs(30),
     };
-    let backend = DemoBackend::new(vec![lib, managed.clone()], managed);
+    let backend = DemoBackend::new(vec![lib, managed.clone()], managed.clone());
     let m = match Manager::open_with(None, Box::new(backend), options) {
         Ok(m) => m,
         Err(WebError::RuntimeMissing) => {
@@ -124,6 +124,32 @@ fn manager_window_answers_the_page_and_frees_webview2_on_close() {
     assert_eq!(res["state"]["settings"]["screens"]["TEST"]["wallpaper"], id.as_str(), "{res}");
     let res = probe(&m, "wf.call({op:'launch_missiles'}).then(r => window.__probe = r)");
     assert_eq!(res["kind"], "error", "{res}");
+    // Paths to add come only from real dropped files, never from the page's own text.
+    let res = probe(&m, r"wf.call({op:'add_wallpapers', paths:['C:\\Windows\\win.ini']}).then(r => window.__probe = r)");
+    assert!(res["message"].as_str().unwrap().contains("(0 files given)"), "{res}");
+    // Settings shows the wallpaper folder.
+    let res = probe(&m, "ui.page = 'settings'; render(); window.__probe = document.getElementById('main').textContent");
+    assert!(res.as_str().unwrap().contains("Wallpaper folder") && res.as_str().unwrap().contains(&*managed.to_string_lossy()), "{res}");
+    let res = probe(&m, "ui.page = 'library'; render(); window.__probe = !!document.querySelector('[data-key=add-wallpapers]')");
+    assert_eq!(res, true);
+    // The Workshop page says why it's empty, in both views.
+    for (steam, view, want) in [
+        ("no_steam", "installed", "Steam isn't installed"),
+        ("no_wallpaper_engine", "browse", "Wallpaper Engine isn't installed"),
+        ("no_items", "installed", "No Workshop wallpapers yet"),
+    ] {
+        let script = format!("ui.state.steam = '{steam}'; ui.page = 'workshop'; ui.workshop.view = '{view}'; render(); window.__probe = document.getElementById('main').textContent");
+        let res = probe(&m, &script);
+        assert!(res.as_str().unwrap().contains(want), "{steam}: {res}");
+    }
+    let res = probe(&m, "ui.state.steam = 'no_wallpaper_engine'; subscribe('123'); setTimeout(() => window.__probe = document.getElementById('toasts').textContent, 50)");
+    assert!(res.as_str().unwrap().contains("Wallpaper Engine isn't installed"), "{res}");
+    let res = probe(&m, "ui.state.steam = 'ready'; ui.page = 'library'; render(); window.__probe = 1");
+    assert_eq!(res, 1);
+    // Each animated wallpaper has its own speed, on top of the global one.
+    let res = probe(&m, &format!("wf.call({{op:'set_speed', id:'{id}', speed: 0.1}}).then(r => {{ ui.state = r.state; ui.selected = '{id}'; render(); window.__probe = [r.state.items.find(i => i.id === '{id}').speed, document.querySelector('[data-key=speed-editor]').textContent] }})"));
+    assert!((res[0].as_f64().unwrap() - 0.1).abs() < 1e-6, "{res}");
+    assert!(res[1].as_str().unwrap().contains("0.10×") && res[1].as_str().unwrap().contains("Use global speed"), "{res}");
 
     // Thumbnails are served by id through the private origin (answered off the UI thread).
     let res = probe(&m, &format!("fetch('/thumb/{id}').then(r => r.arrayBuffer().then(b => window.__probe = [r.status, r.headers.get('content-type'), new Uint8Array(b)[0]]))"));

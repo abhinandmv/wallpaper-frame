@@ -420,6 +420,34 @@ fn manager_fields_round_trip_tidy_and_tolerate_bad_values() {
 }
 
 #[test]
+fn wallpaper_folder_defaults_round_trips_and_ignores_old_library_folders() {
+    let tmp = TempDir::new("libfolder");
+    let path = tmp.0.join("settings.json");
+    // A file from before the wallpaper folder existed: its extra folders still load, unused.
+    fs::write(&path, r#"{ "speed": 1.25, "library_folders": ["D:\\Walls", "E:\\More"] }"#).unwrap();
+    let loaded = load(&path);
+    assert!(loaded.problem.is_none(), "{:?}", loaded.problem);
+    let s = loaded.settings;
+    assert_eq!(s.speed, 1.25);
+    assert_eq!(s.library_folder, None);
+    assert_eq!(s.library_dir(), default_library_dir());
+    assert!(default_library_dir().ends_with(r"Pictures\wallpaper frame"));
+
+    let s = Settings { library_folder: Some(r"  D:\My Walls ".into()), ..Settings::default() };
+    save(&s, &path).unwrap();
+    let got = load(&path).settings;
+    assert_eq!(got.library_folder.as_deref(), Some(r"D:\My Walls"));
+    assert_eq!(got.library_dir(), PathBuf::from(r"D:\My Walls"));
+
+    for blank in [r#"{ "library_folder": "   " }"#, r#"{ "library_folder": 7 }"#] {
+        fs::write(&path, blank).unwrap();
+        let got = load(&path).settings;
+        assert_eq!((got.library_dir(), got.library_folder), (default_library_dir(), None), "{blank}");
+    }
+    assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("library_folder\""), "unset is not written");
+}
+
+#[test]
 fn quality_mode_and_gpu_policy_default_round_trip_and_tolerate_bad_values() {
     let tmp = TempDir::new("quality");
     let path = tmp.0.join("settings.json");
@@ -443,4 +471,31 @@ fn quality_mode_and_gpu_policy_default_round_trip_and_tolerate_bad_values() {
     assert_eq!((s.quality_mode, s.gpu_policy, s.hotkeys), (QualityMode::Auto, GpuPolicy::Auto, false));
     fs::write(&path, r#"{ "gpu_policy": "high_performance" }"#).unwrap();
     assert_eq!(load(&path).settings.gpu_policy, GpuPolicy::HighPerformance);
+}
+
+#[test]
+fn per_wallpaper_speed_overrides_the_global_one_and_is_clamped() {
+    let tmp = TempDir::new("speed");
+    let path = tmp.0.join("settings.json");
+    assert_eq!(SPEED_RANGE, (0.1, 2.0));
+    let mut s = Settings { speed: 0.5, ..Settings::default() };
+    s.set_speed_tweak(r"C:\w\rain.mp4", Some(0.1));
+    s.set_speed_tweak(r"C:\w\fast.mp4", Some(9.0));
+    s.set_speed_tweak(r"C:\w\nan.mp4", Some(f32::NAN));
+    assert_eq!(s.speed_for(r"C:\w\rain.mp4"), 0.1);
+    assert_eq!(s.speed_for(r"C:\w\fast.mp4"), 2.0);
+    assert_eq!(s.speed_for(r"C:\w\nan.mp4"), 0.5, "NaN is not stored");
+    assert_eq!(s.speed_for(r"C:\w\other.mp4"), 0.5, "global speed otherwise");
+    save(&s, &path).unwrap();
+    assert_eq!(load(&path).settings.speed_tweaks, s.speed_tweaks);
+    s.set_speed_tweak(r"C:\w\rain.mp4", None);
+    assert_eq!(s.speed_for(r"C:\w\rain.mp4"), 0.5);
+
+    fs::write(&path, r#"{ "speed": 0.05, "speed_tweaks": { "a.mp4": 0.01, "": 1.0, "b.mp4": 1.5 } }"#).unwrap();
+    let got = load(&path).settings;
+    assert_eq!(got.speed, 0.1);
+    assert_eq!(got.speed_tweaks.len(), 2, "blank key dropped");
+    assert_eq!((got.speed_for("a.mp4"), got.speed_for("b.mp4")), (0.1, 1.5));
+    fs::write(&path, r#"{ "speed_tweaks": "fast" }"#).unwrap();
+    assert!(load(&path).settings.speed_tweaks.is_empty());
 }

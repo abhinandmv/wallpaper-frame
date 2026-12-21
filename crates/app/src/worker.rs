@@ -27,7 +27,6 @@ use wf_worker::{Command, Report, WallpaperState, WorkerLink};
 use crate::desktop;
 use crate::gfx::{self, Gfx};
 use crate::gpu::{Gpu, Surface};
-use crate::library;
 use crate::live::{self, Live};
 use crate::plan;
 use crate::quality;
@@ -111,7 +110,7 @@ fn playback_for(path: &str, shown: &[Option<String>], verdicts: &[Verdict], sett
         paused: live.is_empty(),
         muted: settings.sound.muted || sound.muted || live.contains(&Verdict::PlayMuted),
         volume: sound.volume,
-        speed: settings.speed,
+        speed: settings.speed_for(path),
     }
 }
 
@@ -584,7 +583,11 @@ impl Worker {
                     self.lives[i] = Some(l);
                     self.trim_at = Some(Instant::now() + TRIM_AFTER_LOAD);
                 }
-                Err(e) => self.fail(&path, format!("Couldn't open {path}:\n{e}")),
+                Err(e) => {
+                    let is_scene = gfx::kind(&path) == Some(gfx::What::Scene);
+                    let message = load_error(&path, &e.to_string(), is_scene && wf_render::find_stock_assets().is_none());
+                    self.fail(&path, message);
+                }
             }
         }
     }
@@ -617,7 +620,7 @@ impl Worker {
             let (tx, rx) = mpsc::channel();
             let spawned = std::thread::Builder::new().name("scene load".into()).spawn(move || {
                 let Sendable((device, path, q, values, wake)) = job;
-                let cache = library::downloads_dir().with_file_name("sounds");
+                let cache = wf_manager::guard::data_root().join("sounds");
                 let loaded = Gfx::open(&device, &path, size, q, &values, &cache);
                 let _ = tx.send(Sendable(loaded));
                 // SAFETY: a no-op post to our own hidden window so the loop wakes; fails harmlessly if it's gone.
@@ -627,7 +630,11 @@ impl Worker {
             });
             match spawned {
                 Ok(_) => _ = self.loading.insert(path, rx),
-                Err(e) => self.fail(&path, format!("Couldn't open {path}:\n{e}")),
+                Err(e) => {
+                    let is_scene = gfx::kind(&path) == Some(gfx::What::Scene);
+                    let message = load_error(&path, &e.to_string(), is_scene && wf_render::find_stock_assets().is_none());
+                    self.fail(&path, message);
+                }
             }
         }
     }
@@ -657,7 +664,11 @@ impl Worker {
                     self.gfx.insert(path, g);
                     self.trim_at = Some(Instant::now() + TRIM_AFTER_LOAD);
                 }
-                Err(e) => self.fail(&path, format!("Couldn't open {path}:\n{e}")),
+                Err(e) => {
+                    let is_scene = gfx::kind(&path) == Some(gfx::What::Scene);
+                    let message = load_error(&path, &e.to_string(), is_scene && wf_render::find_stock_assets().is_none());
+                    self.fail(&path, message);
+                }
             }
         }
         self.refresh();
@@ -679,12 +690,12 @@ impl Worker {
             let verdict = self.verdicts.get(i).copied().unwrap_or(Verdict::Play);
             let paused = matches!(verdict, Verdict::Pause(_));
             let muted = self.settings.sound.muted || self.settings.sound_for(&l.path).muted || verdict == Verdict::PlayMuted;
-            l.apply(paused, muted);
+            l.apply(paused, muted, self.settings.speed_for(&l.path));
             self.all_paused &= paused;
         }
         for (path, g) in &mut self.gfx {
             let state = playback_for(path, &self.shown, &self.verdicts, &self.settings);
-            g.apply(state.paused, state.muted, state.volume);
+            g.apply(state.paused, state.muted, state.volume, state.speed);
             self.video_live |= !state.paused; // frames are paced by the display, like video
             self.all_paused &= state.paused;
         }
@@ -880,11 +891,28 @@ impl Worker {
     }
 }
 
+/// What to tell the user when a scene or model can't load. A scene without Wallpaper
+/// Engine's stock files says so instead of showing the loader's error.
+fn load_error(path: &str, error: &str, scene_without_stock: bool) -> String {
+    if scene_without_stock {
+        format!("This scene needs Wallpaper Engine's files, which aren't installed:\n{path}")
+    } else {
+        format!("Couldn't open {path}:\n{error}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use wf_settings::SoundTweak;
+
+    #[test]
+    fn scene_load_errors_name_missing_wallpaper_engine_files() {
+        let msg = load_error(r"C:\w\scene.pkg", "materials/x.json not found", true);
+        assert!(msg.starts_with("This scene needs Wallpaper Engine's files") && !msg.contains("materials"), "{msg}");
+        assert_eq!(load_error("a.model3.json", "bad", false), "Couldn't open a.model3.json:\nbad");
+    }
 
     fn shown(v: &[Option<&str>]) -> Vec<Option<String>> {
         v.iter().map(|s| s.map(str::to_string)).collect()

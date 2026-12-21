@@ -73,24 +73,46 @@ uses Windows' own media, imaging and graphics APIs, so there are no extra DLLs t
 
 - A WebView2 window with a library grid, thumbnails, favourites and search; set a wallpaper on
   one monitor or all; per-wallpaper settings; monitors, playlists, pause rules, sound, speed,
-  fit, layout, quality and extra library folders.
-- The library scans your Videos and Pictures folders, extra folders you add, installed Wallpaper
-  Engine Workshop items and the app's downloads folder.
+  fit, layout, quality and the wallpaper folder.
+- **The Library shows only one folder: your wallpaper folder.** It starts as
+  `%USERPROFILE%\Pictures\wallpaper frame` (created on first use); **Settings › Wallpaper folder
+  › Change folder…** points it anywhere else, and the Library then lists only what is inside
+  that folder and its subfolders. Nothing else on your PC (personal photos, screenshots, the
+  rest of Videos or Pictures) is scanned.
+- **Add wallpapers…** on the Library page (or dropping files onto the window) copies videos,
+  pictures, GIFs and web pages into the wallpaper folder, leaving the originals where they were.
+  A name that is already taken gets ` (2)`, ` (3)`… `.zip` and `.7z` files are unpacked into it.
+- **Delete** moves an item to the Recycle Bin and works only inside the wallpaper folder.
+- Thumbnails of anything that is no longer in the Library (or the Workshop list) are removed
+  from the thumbnail cache at every scan.
+- **Speed** from 0.1× to 2×: one global speed in Settings, and an own speed per wallpaper in its
+  settings panel. It slows or speeds videos, GIFs, scenes (particles, timelines, scripts), Live2D
+  models and web pages (their animation clock, CSS animations and media); programs keep their own pace.
+- Wallpaper settings show readable names: Wallpaper Engine's built-in names get proper words,
+  labels that are only an image or a link fall back to the setting's name, and long text is cut
+  (the full text is in the tooltip).
 - Closing the window shuts down its WebView2 processes entirely.
 
 ### Steam Workshop and free online sources
 
 - Browse the Steam Workshop from the manager. Subscribing hands the item to your Steam client;
-  wallpaper frame never downloads Workshop content itself, and the library follows Steam's
-  changes on its own.
+  wallpaper frame never downloads Workshop content itself.
+- Installed Workshop wallpapers are listed on the Workshop page's **Installed** view (not in the
+  Library), with thumbnails, settings and **Set as wallpaper**. The list follows Steam's changes
+  on its own.
+- Workshop wallpapers need Steam and Wallpaper Engine. When either is missing, or nothing is
+  downloaded yet, the Workshop page says which and links to what to install; subscribing is
+  refused with the same reason. Scene wallpapers also need Wallpaper Engine's own files.
+  Everything else (your videos, images, GIFs, web pages, Live2D models and online pictures)
+  works without it.
 - Search and download free pictures from Wallhaven, NASA and Wikimedia Commons, with progress
-  and cancel.
+  and cancel. Downloads land in the `Downloads` folder inside your wallpaper folder.
 
-### Import
+### Adding wallpapers
 
-- **Import…** copies a video, picture, page, `.zip` or `.7z` into the library. Archives are
-  unpacked into a staging folder first; paths that try to escape, links, zip bombs and oversized
-  archives are refused.
+- **Add wallpapers…** (manager or tray) copies videos, pictures, GIFs, pages, `.zip` or `.7z`
+  into the wallpaper folder. Archives are unpacked into a staging folder first; paths that try
+  to escape, links, zip bombs and oversized archives are refused.
 
 ### Hotkeys, startup and updates
 
@@ -156,9 +178,9 @@ double-click it (or start the app again) to open the manager window.
 | Open wallpaper frame… | Opens the manager window |
 | Restart wallpapers | Shown only after the worker was given up on; starts it again |
 | Install update (x.y.z)… | Shown when an update is available |
-| Choose file… | Pick a video, image, `.html`, `project.json`, `.model3.json`, `scene.pkg` or `.exe` |
-| Import… | Copy a file or archive into the library |
-| Library ▸ | Everything the library scan found |
+| Choose file… | Pick a video, picture, GIF, page or archive; it is copied into the wallpaper folder and shown |
+| Add wallpapers… | Copy files or archives into the wallpaper folder |
+| Library ▸ | What is in the wallpaper folder |
 | Next / Pause / Mute | Same as the hotkeys |
 | Fit ▸, Layout ▸, Speed ▸ | Fit mode, monitor layout, playback speed |
 | Web frame rate ▸ | 15, 30, 60 fps or uncapped |
@@ -194,7 +216,7 @@ but failed, 2 bad arguments.
 
 | Command | What it does |
 | --- | --- |
-| `list [--roots DIR...] [--json]` | List wallpapers in the library |
+| `list [--roots DIR...] [--json]` | List wallpapers (default: the wallpaper folder and installed Workshop items) |
 | `info <id\|title\|path> [--json]` | `project.json` details and user properties |
 | `pkg list <scene.pkg>` / `pkg extract <scene.pkg> <out_dir>` | List or extract a scene package |
 | `tex info <tex>` / `tex png <tex> <out.png>` | Texture header, or decode a texture to PNG |
@@ -217,15 +239,15 @@ cargo build --release -p wf-cli
 | --- | --- |
 | `%APPDATA%\wallpaper-frame\settings.json` | All settings. Safe to edit while the app is closed; unknown or out-of-range values fall back to defaults. |
 | `%APPDATA%\wallpaper-frame\approved-apps.json` | Programs you allowed to run as wallpapers |
-| `%LOCALAPPDATA%\wallpaper-frame\downloads` | Imports and online downloads (the only files the manager can delete, to the Recycle Bin) |
-| `%LOCALAPPDATA%\wallpaper-frame\thumbs` | Library thumbnails |
+| `%USERPROFILE%\Pictures\wallpaper frame` | The wallpaper folder (default; change it in Settings). Everything the Library shows, your added files, unpacked archives, and online downloads in `Downloads`. The only place the manager can delete from (to the Recycle Bin). |
+| `%LOCALAPPDATA%\wallpaper-frame\thumbs` | Thumbnails of Library and Workshop items (pruned at every scan) |
 | `%LOCALAPPDATA%\wallpaper-frame\shader-cache` | Compiled scene shaders |
 | `%LOCALAPPDATA%\wallpaper-frame\webview` | WebView2 profile |
 | `%LOCALAPPDATA%\wallpaper-frame\crashes` | Worker crash dumps and restart log |
 | `%LOCALAPPDATA%\wallpaper-frame\updates` | Staged update downloads |
 
 Besides what the tray sets, `settings.json` holds per-monitor choices (`screens`, keyed by
-`\\.\DISPLAY1`… or `*`), `playlists`, `app_rules`, `sound_tweaks`, `library_folders`,
+`\\.\DISPLAY1`… or `*`), `playlists`, `app_rules`, `sound_tweaks`, `library_folder`,
 `favourites`, `property_values`, `quality_mode` and `gpu_policy`.
 
 ## Performance
@@ -310,6 +332,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 - `WF_RELEASE_FULL=1` runs the slow full release-build test (`WF_RELEASE_TARGET_DIR` picks its
   target folder).
 - `WF_RENDER_WARP=1` forces the software rasteriser (WARP) for scene rendering.
+- `WF_INSTANCE=<name>` gives a test copy of the app its own single-instance slot, so it runs
+  beside your everyday copy; `WF_STEAM_ROOT=<dir>` replaces the Steam folder from the registry
+  (a missing folder means "no Steam"), for checking the Workshop page's messages.
 
 ### Releases
 
@@ -365,10 +390,6 @@ cargo release-pack notes  [--since TAG]
 - The Workshop watcher, downloading a full-size online image and now-playing with a live media
   player are implemented but not yet verified against the real services.
 - Windows only, x64 only.
-
-## Roadmap
-
-See [ROADMAP.md](ROADMAP.md).
 
 ## Contributing
 

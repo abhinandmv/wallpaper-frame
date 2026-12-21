@@ -65,18 +65,19 @@ pub fn sample_library(dir: &std::path::Path) -> std::io::Result<(PathBuf, PathBu
 
 pub struct DemoBackend {
     state: State,
+    folders: Vec<PathBuf>,
     managed: PathBuf,
     /// Every request seen, for tests.
     pub log: Vec<Request>,
 }
 
 impl DemoBackend {
-    /// Scans `folders`; `managed` plays the role of our downloads folder.
+    /// Scans `folders`; `managed` plays the role of the wallpaper folder.
     pub fn new(folders: Vec<PathBuf>, managed: PathBuf) -> Self {
         let mut me = DemoBackend {
             state: State {
                 monitors: monitors(),
-                library_folders: folders.iter().map(|f| f.to_string_lossy().into_owned()).collect(),
+                library_folder: managed.to_string_lossy().into_owned(),
                 hotkeys: vec![
                     HotkeyInfo { action: "Pause / resume".into(), keys: "Ctrl+Alt+P".into() },
                     HotkeyInfo { action: "Next wallpaper".into(), keys: "Ctrl+Alt+Right".into() },
@@ -84,6 +85,7 @@ impl DemoBackend {
                 ],
                 ..State::default()
             },
+            folders,
             managed,
             log: Vec::new(),
         };
@@ -92,7 +94,7 @@ impl DemoBackend {
     }
 
     fn rescan(&mut self) {
-        let cat = Catalog::scan(&self.state.library_folders);
+        let cat = Catalog::scan(&self.folders);
         self.state.items = cat.items.iter().map(|i| WallpaperInfo::from_item(i, &self.managed)).collect();
     }
 
@@ -145,8 +147,12 @@ impl ManagerBackend for DemoBackend {
                     p.value = value;
                 }
             }
+            Request::SetSpeed { id, speed } => {
+                let Some(item) = self.item_mut(&id) else { return Response::error("no such wallpaper") };
+                item.speed = speed.map(|s| s.clamp(wf_settings::SPEED_RANGE.0, wf_settings::SPEED_RANGE.1));
+            }
             Request::ResetProperties { id } => {
-                let cat = Catalog::scan(&self.state.library_folders);
+                let cat = Catalog::scan(&self.folders);
                 let fresh = cat.items.iter().find(|i| i.id == id).map(|i| WallpaperInfo::from_item(i, &self.managed));
                 if let (Some(fresh), Some(item)) = (fresh, self.item_mut(&id)) {
                     item.properties = fresh.properties;
@@ -158,17 +164,21 @@ impl ManagerBackend for DemoBackend {
             }
             Request::SetPaused { paused } => self.state.paused = paused,
             Request::SetPauseMaximized { on } => self.state.pause_maximized = on,
-            Request::AddLibraryFolder { path } => {
-                if !self.state.library_folders.contains(&path) {
-                    self.state.library_folders.push(path);
-                    self.rescan();
-                }
-            }
-            Request::RemoveLibraryFolder { path } => {
-                self.state.library_folders.retain(|f| *f != path);
+            Request::SetLibraryFolder { path } => {
+                self.state.library_folder = path.clone();
+                self.folders = vec![PathBuf::from(path)];
                 self.rescan();
             }
-            Request::OpenFolder { .. } | Request::CheckUpdates | Request::InstallUpdate => return Response::Ok,
+            Request::AddWallpapers { paths } => {
+                return Response::error(format!("The demo can't add wallpapers ({} files given).", paths.len()));
+            }
+            Request::OpenFolder { .. }
+            | Request::OpenLibraryFolder
+            | Request::OpenSteamStore
+            | Request::CheckUpdates
+            | Request::InstallUpdate => {
+                return Response::Ok;
+            }
             Request::WorkshopSearch { .. }
             | Request::WorkshopSubscribe { .. }
             | Request::WorkshopUnsubscribe { .. }

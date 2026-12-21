@@ -38,8 +38,9 @@ const LIST_HELP: &str = "\
 Usage: wallpaper-frame-cli list [--roots DIR...] [--json]
 
 Scans folders for wallpapers and prints id, kind, title and folder (tab separated).
-Default roots: %USERPROFILE%\\Videos, %USERPROFILE%\\Pictures, installed Wallpaper Engine
-workshop folders and %LOCALAPPDATA%\\wallpaper-frame\\downloads. Warnings go to stderr.
+Default roots: the wallpaper folder from settings (%USERPROFILE%\\Pictures\\wallpaper frame
+unless you picked another) and installed Wallpaper Engine workshop folders. Nothing else on
+the PC is scanned. Warnings go to stderr.
 ";
 
 const INFO_HELP: &str = "\
@@ -380,16 +381,12 @@ fn kind_name(k: Kind) -> String {
 
 // ---------------------------------------------------------------- library
 
-/// Videos, Pictures, workshop folders and our downloads; missing folders left out.
+/// The wallpaper folder from settings plus workshop folders, as the app sees them; missing
+/// folders left out.
 fn default_roots() -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
-        .map(|h| vec![h.join("Videos"), h.join("Pictures")])
-        .unwrap_or_default();
+    let settings = wf_settings::default_path().map(|p| wf_settings::load(&p).settings).unwrap_or_default();
+    let mut roots = vec![settings.library_dir()];
     roots.extend(wf_library::installed_workshop_dirs());
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        roots.push(PathBuf::from(local).join("wallpaper-frame").join("downloads"));
-    }
     roots.retain(|r| r.is_dir());
     roots
 }

@@ -18,8 +18,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FileOpenDialog,
-    IFileOpenDialog, SHFILEOPSTRUCTW, SHFileOperationW, SIGDN_FILESYSPATH,
+    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FOS_ALLOWMULTISELECT,
+    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SHFILEOPSTRUCTW, SHFileOperationW,
+    SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DEVICE_NOTIFY_WINDOW_HANDLE, GetCursorPos, IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONWARNING, MB_YESNO,
@@ -85,51 +86,54 @@ pub fn confirm(text: &str) -> bool {
     unsafe { MessageBoxW(None, &HSTRING::from(text), w!("wallpaper frame"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
 }
 
-pub fn choose_file() -> Option<String> {
-    open_dialog(
-        w!("Choose a wallpaper"),
-        &[
-            (
-                w!("Wallpapers"),
-                w!("*.mp4;*.m4v;*.mov;*.wmv;*.mkv;*.avi;*.webm;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.html;*.htm;project.json;*.model3.json;scene.pkg;*.exe"),
-            ),
-            (w!("Videos"), w!("*.mp4;*.m4v;*.mov;*.wmv;*.mkv;*.avi;*.webm")),
-            (w!("Images and GIFs"), w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff")),
-            (w!("Web pages"), w!("*.html;*.htm;project.json")),
-            (w!("Programs"), w!("*.exe")),
-            (w!("All files"), w!("*.*")),
-        ],
-    )
-}
-
-/// A wallpaper archive or file to copy into the library.
-pub fn choose_import() -> Option<String> {
-    open_dialog(
-        w!("Import a wallpaper"),
-        &[
-            (
-                w!("Wallpapers and archives"),
-                w!("*.zip;*.7z;*.mp4;*.m4v;*.mov;*.wmv;*.mkv;*.avi;*.webm;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.html;*.htm"),
-            ),
-            (w!("Archives"), w!("*.zip;*.7z")),
-            (w!("All files"), w!("*.*")),
-        ],
-    )
-}
-
-fn open_dialog(title: PCWSTR, filters: &[(PCWSTR, PCWSTR)]) -> Option<String> {
+/// Videos, pictures, GIFs, web pages or archives to copy into the wallpaper folder (the
+/// types `library::ADDABLE` accepts). Empty when cancelled. `owner` stays behind the dialog.
+pub fn choose_wallpapers(owner: Option<HWND>, multi: bool) -> Vec<String> {
+    let filters = [
+        (
+            w!("Wallpapers"),
+            w!("*.mp4;*.m4v;*.mov;*.wmv;*.mkv;*.avi;*.webm;*.png;*.jpg;*.jpeg;*.jfif;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.html;*.htm;*.zip;*.7z"),
+        ),
+        (w!("Videos"), w!("*.mp4;*.m4v;*.mov;*.wmv;*.mkv;*.avi;*.webm")),
+        (w!("Images and GIFs"), w!("*.png;*.jpg;*.jpeg;*.jfif;*.bmp;*.gif;*.webp;*.tif;*.tiff")),
+        (w!("Web pages"), w!("*.html;*.htm")),
+        (w!("Archives"), w!("*.zip;*.7z")),
+    ];
     let specs: Vec<COMDLG_FILTERSPEC> = filters.iter().map(|&(name, spec)| COMDLG_FILTERSPEC { pszName: name, pszSpec: spec }).collect();
-    // SAFETY: standard Windows file-open dialog; the returned string is freed with CoTaskMemFree.
+    let title = if multi { w!("Add wallpapers") } else { w!("Choose a wallpaper") };
+    // SAFETY: standard Windows file-open dialog; each returned string is freed with CoTaskMemFree.
     unsafe {
-        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        dialog.SetFileTypes(&specs).ok()?;
-        dialog.SetTitle(title).ok()?;
-        dialog.Show(None).ok()?; // errors when the user cancels
-        let raw = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let path = raw.to_string().ok();
-        CoTaskMemFree(Some(raw.0 as _));
-        path
+        let pick = || -> windows::core::Result<Vec<String>> {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetFileTypes(&specs)?;
+            dialog.SetTitle(title)?;
+            let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST;
+            if multi {
+                options |= FOS_ALLOWMULTISELECT;
+            }
+            dialog.SetOptions(options)?;
+            dialog.Show(owner)?; // errors when the user cancels
+            let results = dialog.GetResults()?;
+            let mut out = Vec::new();
+            for i in 0..results.GetCount()? {
+                let raw = results.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                out.extend(raw.to_string().ok());
+                CoTaskMemFree(Some(raw.0 as _));
+            }
+            Ok(out)
+        };
+        pick().unwrap_or_default()
     }
+}
+
+/// Opens a folder in Explorer, or a URL (`https:`, `steam:`) in its app.
+pub fn open(target: &str) -> Result<(), String> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    // SAFETY: owned null-terminated strings that outlive the call.
+    let code = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    // ShellExecute reports success as a value above 32.
+    if code.0 as isize > 32 { Ok(()) } else { Err(format!("Windows couldn't open {target}.")) }
 }
 
 /// Moves a file or folder to the Recycle Bin (never a permanent delete without asking:

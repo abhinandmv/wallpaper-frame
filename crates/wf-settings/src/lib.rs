@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 /// Slowest and fastest playback speed.
-pub const SPEED_RANGE: (f32, f32) = (0.25, 2.0);
+pub const SPEED_RANGE: (f32, f32) = (0.1, 2.0);
 /// Shortest playlist interval, in seconds.
 pub const MIN_INTERVAL_SECS: u32 = 5;
 /// Allowed FPS cap when set (0 means no cap).
@@ -233,10 +233,18 @@ pub struct Settings {
     pub app_rules: Vec<AppRule>,
     /// Keyed by wallpaper id or path.
     pub sound_tweaks: BTreeMap<String, SoundTweak>,
+    /// Per-wallpaper speed, keyed by the wallpaper's file path; the global `speed` applies
+    /// to wallpapers without one.
+    #[serde(deserialize_with = "or_default")]
+    pub speed_tweaks: BTreeMap<String, f32>,
     /// Pause while any window is maximised.
     #[serde(deserialize_with = "or_default")]
     pub pause_maximized: bool,
-    /// Extra folders scanned for wallpapers.
+    /// The wallpaper folder: the Library shows only what is inside it. `None` means
+    /// [`default_library_dir`]; see [`Settings::library_dir`].
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
+    pub library_folder: Option<String>,
+    /// Extra folders older versions scanned. Still read so old files load, but no longer used.
     #[serde(deserialize_with = "or_default")]
     pub library_folders: Vec<String>,
     /// Favourite wallpaper ids.
@@ -266,7 +274,9 @@ impl Default for Settings {
             playlists: Vec::new(),
             app_rules: Vec::new(),
             sound_tweaks: BTreeMap::new(),
+            speed_tweaks: BTreeMap::new(),
             pause_maximized: false,
+            library_folder: None,
             library_folders: Vec::new(),
             favourites: Vec::new(),
             property_values: BTreeMap::new(),
@@ -277,11 +287,14 @@ impl Default for Settings {
 impl Settings {
     /// Clamp numbers, normalise names and drop empty, duplicate or dangling entries.
     pub fn tidy(&mut self) {
-        self.speed = if self.speed.is_finite() {
-            self.speed.clamp(SPEED_RANGE.0, SPEED_RANGE.1)
-        } else {
-            1.0
-        };
+        self.speed = clamp_speed(self.speed).unwrap_or(1.0);
+        self.speed_tweaks.retain(|path, s| match clamp_speed(*s) {
+            Some(v) if !path.trim().is_empty() => {
+                *s = v;
+                true
+            }
+            _ => false,
+        });
         self.sound.volume = self.sound.volume.min(100);
         if self.fps_cap != 0 {
             self.fps_cap = self.fps_cap.clamp(FPS_RANGE.0, FPS_RANGE.1);
@@ -320,6 +333,11 @@ impl Settings {
             t.volume = t.volume.map(|v| v.min(100));
             !id.trim().is_empty() && !t.is_empty()
         });
+        self.library_folder = self
+            .library_folder
+            .take()
+            .map(|f| f.trim().to_string())
+            .filter(|f| !f.is_empty());
         let mut folders = HashSet::new();
         self.library_folders.retain_mut(|f| {
             *f = f.trim().to_string();
@@ -330,6 +348,15 @@ impl Settings {
             .retain(|id| !id.trim().is_empty() && favs.insert(id.clone()));
         self.property_values
             .retain(|id, values| !id.trim().is_empty() && !values.is_empty());
+    }
+
+    /// The wallpaper folder: the user's choice, else [`default_library_dir`].
+    pub fn library_dir(&self) -> PathBuf {
+        self.library_folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .map_or_else(default_library_dir, PathBuf::from)
     }
 
     /// Fit mode for a monitor: its own override, else the global one.
@@ -361,6 +388,20 @@ impl Settings {
             .map(|r| r.action)
     }
 
+    /// Speed for the wallpaper at `path`: its own, else the global one.
+    pub fn speed_for(&self, path: &str) -> f32 {
+        let own = self.speed_tweaks.get(path).copied().and_then(clamp_speed);
+        own.or_else(|| clamp_speed(self.speed)).unwrap_or(1.0)
+    }
+
+    /// Sets (or with `None`, removes) the speed of the wallpaper at `path`.
+    pub fn set_speed_tweak(&mut self, path: &str, speed: Option<f32>) {
+        match speed.and_then(clamp_speed) {
+            Some(s) => _ = self.speed_tweaks.insert(path.to_string(), s),
+            None => _ = self.speed_tweaks.remove(path),
+        }
+    }
+
     /// Global sound with the wallpaper's tweak applied on top.
     pub fn sound_for(&self, wallpaper: &str) -> Sound {
         let t = self
@@ -384,6 +425,11 @@ impl Settings {
                 .insert(wallpaper.to_string(), SoundTweak { volume, ..tweak });
         }
     }
+}
+
+/// A speed inside [`SPEED_RANGE`]; `None` for NaN or infinity.
+fn clamp_speed(s: f32) -> Option<f32> {
+    s.is_finite().then(|| s.clamp(SPEED_RANGE.0, SPEED_RANGE.1))
 }
 
 /// Lower-case file name ending in `.exe`; `None` for blank input.
@@ -418,6 +464,16 @@ fn volume_de<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
 
 fn opt_volume_de<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
     Ok(Option::<f64>::deserialize(d)?.map(|v| v.clamp(0.0, 100.0).round() as u8))
+}
+
+/// `%USERPROFILE%\Pictures\wallpaper frame`: where the Library lives until the user picks
+/// another folder.
+pub fn default_library_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .join("Pictures")
+        .join("wallpaper frame")
 }
 
 /// `%APPDATA%\wallpaper-frame\settings.json`, or `None` if `APPDATA` is unset.

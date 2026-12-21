@@ -190,6 +190,8 @@ pub struct Gfx {
     /// Runs scripts, which may want now-playing.
     pub scripts: bool,
     paused: bool,
+    /// Time scale: 0.5 animates at half speed.
+    speed: f32,
     next_at: Instant,
     last: Option<Instant>,
     last_cursor: POINT,
@@ -231,6 +233,7 @@ impl Gfx {
             paused: false,
             next_at: Instant::now(),
             last: None,
+            speed: 1.0,
             last_cursor: POINT::default(),
             was_down: false,
             media: Vec::new(),
@@ -252,7 +255,8 @@ impl Gfx {
     }
 
     /// Pauses (keeping the last frame on screen) and sets the sound.
-    pub fn apply(&mut self, paused: bool, muted: bool, volume: u8) {
+    pub fn apply(&mut self, paused: bool, muted: bool, volume: u8, speed: f32) {
+        self.speed = speed;
         if self.paused != paused {
             self.paused = paused;
             self.last = None; // no catch-up jump after a pause
@@ -352,7 +356,9 @@ impl Gfx {
         let gap = Duration::from_secs_f64(1.0 / f64::from(f.fps.clamp(1, 1000)));
         // Keep the rhythm, but don't try to catch up after a stall.
         self.next_at = if self.next_at + gap > now { self.next_at + gap } else { now + gap };
-        let dt = self.last.map_or(0.0, |t| (now - t).as_secs_f32());
+        // Everything a scene or model animates (particles, timelines, scripts, puppets) runs
+        // on this clock, so scaling it slows or speeds the whole wallpaper.
+        let dt = self.last.map_or(0.0, |t| (now - t).as_secs_f32()) * self.speed;
         self.last = Some(now);
         let start = Instant::now();
 

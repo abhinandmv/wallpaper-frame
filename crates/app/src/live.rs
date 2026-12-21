@@ -139,6 +139,7 @@ pub struct Live {
     pub rect: RECT,
     paused: Option<bool>,
     muted: Option<bool>,
+    speed: Option<f32>,
     // Field order matters: the page / program closes before its host window goes.
     view: View,
     host: Host,
@@ -171,7 +172,7 @@ impl Live {
                 View::App(AppWallpaper::launch(&spec, hwnd, inner).map_err(|e| e.to_string())?)
             }
         };
-        Ok(Self { path: path.to_string(), rect, paused: None, muted: Some(muted), view, host })
+        Ok(Self { path: path.to_string(), rect, paused: None, muted: Some(muted), speed: None, view, host })
     }
 
     pub fn hwnd(&self) -> HWND {
@@ -189,8 +190,15 @@ impl Live {
         self.paused == Some(true)
     }
 
-    /// Pauses / mutes; only calls into the page or program when something changed.
-    pub fn apply(&mut self, paused: bool, muted: bool) {
+    /// Pauses / mutes / sets the speed; only calls into the page or program when something
+    /// changed. Programs have no speed control of ours.
+    pub fn apply(&mut self, paused: bool, muted: bool, speed: f32) {
+        if self.speed != Some(speed) {
+            self.speed = Some(speed);
+            if let View::Web(w) = &self.view {
+                let _ = w.set_speed(speed);
+            }
+        }
         if self.paused != Some(paused) {
             self.paused = Some(paused);
             let _ = match &mut self.view {

@@ -8,6 +8,7 @@
 
   const state = {
     fps: START_FPS,
+    speed: 1,
     paused: false,
     loaded: false,
     listener: null,
@@ -93,6 +94,38 @@
     if (typeof reply === 'function') later(() => safely(reply, window, property, ''));
   };
 
+  // ---- speed ------------------------------------------------------------------------------
+  // The page sees a clock that runs at `state.speed`: animation-frame timestamps and
+  // performance.now() follow it, and CSS animations and media play at that rate.
+  const realNow = performance.now.bind(performance);
+  let clockBase = realNow();
+  let clockStart = clockBase;
+  const pageNow = (real) => clockStart + (real - clockBase) * state.speed;
+  performance.now = () => pageNow(realNow());
+  const rateOf = (target) => {
+    if (target && 'playbackRate' in target) {
+      try { target.playbackRate = state.speed; } catch (err) { /* read-only on some elements */ }
+    }
+  };
+  const applyRate = () => {
+    if (typeof document.getAnimations === 'function') document.getAnimations().forEach(rateOf);
+    document.querySelectorAll('video,audio').forEach(rateOf);
+  };
+  // Animations and media that start later get the rate as they start.
+  ['animationstart', 'transitionrun', 'play'].forEach((t) => document.addEventListener(t, (e) => {
+    if (state.speed === 1) return;
+    rateOf(e.target);
+    if (e.target && typeof e.target.getAnimations === 'function') e.target.getAnimations().forEach(rateOf);
+  }, true));
+  const setSpeed = (speed) => {
+    speed = Math.min(2, Math.max(0.1, Number(speed) || 1));
+    const real = realNow();
+    clockStart = pageNow(real);
+    clockBase = real;
+    state.speed = speed;
+    applyRate();
+  };
+
   // ---- frame cap and pause ---------------------------------------------------------------
   // Callbacks queue up as [id, fn] pairs; one real frame drains the queue once the cap allows.
   const realFrame = window.requestAnimationFrame.bind(window);
@@ -109,7 +142,8 @@
     lastDrain = now;
     const batch = queue;
     queue = [];
-    batch.forEach(([, fn]) => safely(fn, window, now));
+    const pageTime = pageNow(now);
+    batch.forEach(([, fn]) => safely(fn, window, pageTime));
   };
   const schedule = () => {
     if (scheduled || state.paused) return;
@@ -182,6 +216,7 @@
       sinks.forEach((sink) => safely(sink, window, event));
     },
     pause: setPaused,
+    speed: setSpeed,
     fps(cap) {
       state.fps = Math.max(0, Number(cap) || 0);
     },

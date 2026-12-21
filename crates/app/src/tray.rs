@@ -251,7 +251,8 @@ pub struct MenuState<'a> {
 pub enum Pick {
     Manager,
     Choose,
-    Import,
+    /// Copy files into the wallpaper folder.
+    Add,
     Library(usize),
     Next,
     Pause,
@@ -312,7 +313,7 @@ fn id_for(pick: Pick) -> usize {
         Pick::StartWithWindows => 6,
         Pick::Exit => 7,
         Pick::Manager => 8,
-        Pick::Import => 9,
+        Pick::Add => 9,
         Pick::InstallUpdate => 10,
         Pick::RestartWallpapers => 11,
         Pick::Quality(q) => ID_QUALITY + QUALITIES.iter().position(|(v, _)| *v == q).unwrap_or(0),
@@ -320,7 +321,7 @@ fn id_for(pick: Pick) -> usize {
         Pick::Library(i) => ID_LIBRARY + i,
         Pick::Fit(f) => ID_FIT + FITS.iter().position(|(m, _)| *m == f).unwrap_or(0),
         Pick::Layout(l) => ID_LAYOUT + LAYOUTS.iter().position(|(m, _)| *m == l).unwrap_or(0),
-        Pick::Speed(s) => ID_SPEED + crate::plan::speed_index(s).unwrap_or(3),
+        Pick::Speed(s) => ID_SPEED + crate::plan::speed_index(s).unwrap_or(4),
         Pick::Fps(f) => ID_FPS + FPS_CAPS.iter().position(|(v, _)| *v == f).unwrap_or(2),
     }
 }
@@ -335,7 +336,7 @@ pub fn pick_for(id: usize) -> Option<Pick> {
         6 => Pick::StartWithWindows,
         7 => Pick::Exit,
         8 => Pick::Manager,
-        9 => Pick::Import,
+        9 => Pick::Add,
         10 => Pick::InstallUpdate,
         11 => Pick::RestartWallpapers,
         _ if id >= ID_LIBRARY => Pick::Library(id - ID_LIBRARY),
@@ -377,7 +378,7 @@ pub fn show_menu(hwnd: HWND, s: &MenuState) -> Option<Pick> {
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         add(menu, false, Pick::Choose, "Choose file…");
-        add(menu, false, Pick::Import, "Import…");
+        add(menu, false, Pick::Add, "Add wallpapers…");
         if let Some(lib) = sub("Library") {
             match s.library {
                 None => {
@@ -452,7 +453,7 @@ mod tests {
         let mut picks = vec![
             Pick::Manager,
             Pick::Choose,
-            Pick::Import,
+            Pick::Add,
             Pick::Next,
             Pick::Pause,
             Pick::Mute,
@@ -480,6 +481,6 @@ mod tests {
 
     #[test]
     fn speed_labels() {
-        assert_eq!(SPEEDS.map(speed_label), ["0.25x", "0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"]);
+        assert_eq!(SPEEDS.map(speed_label), ["0.1x", "0.25x", "0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"]);
     }
 }

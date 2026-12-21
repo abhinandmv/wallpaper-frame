@@ -38,6 +38,13 @@ pub fn fps_call(fps: u32) -> String {
     host_call("fps", &fps.to_string()) + &host_call("general", &format!("{{\"fps\":{fps}}}"))
 }
 
+/// Sets the page's time scale (0.1–2): animation frames, `performance.now()`, CSS
+/// animations and media all follow it.
+pub fn speed_call(speed: f32) -> String {
+    let speed = if speed.is_finite() { speed.clamp(0.1, 2.0) } else { 1.0 };
+    host_call("speed", &format!("{speed}"))
+}
+
 /// Freezes (`true`) or thaws the page: animation frames, playing media, CSS animations.
 pub fn pause_call(paused: bool) -> String {
     host_call("pause", &paused.to_string())
@@ -300,6 +307,15 @@ mod tests {
         }));
         assert_eq!(thumb[1]["primaryColor"], "#7a4410");
         assert_eq!(thumb[1]["highContrastColor"], "#000000");
+    }
+
+    #[test]
+    fn builds_clamped_speed_calls() {
+        assert_eq!(speed_call(0.5), "typeof __wfHost==='function'&&__wfHost(\"speed\",0.5);");
+        assert!(speed_call(0.01).contains(r#"("speed",0.1);"#));
+        assert!(speed_call(9.0).contains(r#"("speed",2);"#));
+        assert!(speed_call(f32::NAN).contains(r#"("speed",1);"#));
+        assert!(BRIDGE.contains("speed: setSpeed"), "the bridge handles it");
     }
 
     #[test]

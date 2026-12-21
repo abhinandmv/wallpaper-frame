@@ -17,3 +17,4 @@ wf-scene = { path = "../wf-scene" }
 wf-shader = { path = "../wf-shader" }
 wf-render = { path = "../wf-render" }
 wf-script = { path = "../wf-script" }
+wf-settings = { path = "../wf-settings" }

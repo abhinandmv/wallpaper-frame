@@ -102,6 +102,27 @@ pub fn cached_thumbnail(src: &ThumbSource, cache_dir: &Path) -> Option<PathBuf> 
     None
 }
 
+/// Deletes cached thumbnails that belong to none of `keep`, so previews of files that left
+/// the library (or were never meant to be in it) don't linger. Returns how many went.
+pub fn prune_cache<'a>(cache_dir: &Path, keep: impl IntoIterator<Item = &'a WallpaperInfo>) -> usize {
+    let wanted: std::collections::HashSet<String> = keep
+        .into_iter()
+        .filter_map(|i| match source_for(i)? {
+            ThumbSource::Image(f) | ThumbSource::Video(f) => thumb_key_for(&f),
+            ThumbSource::Passthrough(_) => None,
+        })
+        .collect();
+    let Ok(entries) = std::fs::read_dir(cache_dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        // Only finished thumbnails: a `.tmp` may be one the window is writing right now.
+        .filter(|p| ext_of(p) == "jpg" && p.is_file())
+        .filter(|p| !p.file_name().and_then(|n| n.to_str()).is_some_and(|n| wanted.contains(n)))
+        .filter(|p| std::fs::remove_file(p).is_ok())
+        .count()
+}
+
 /// The HTTP reply for a thumbnail. Blocking (may decode video); call off the UI thread.
 pub fn thumbnail_reply(src: &ThumbSource, cache_dir: &Path) -> Reply {
     if let ThumbSource::Passthrough(file) = src {

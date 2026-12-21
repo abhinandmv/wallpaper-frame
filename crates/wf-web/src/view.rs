@@ -254,6 +254,11 @@ impl WebWallpaper {
         self.run(&shim::fps_call(fps))
     }
 
+    /// Sets the page's time scale (see [`shim::speed_call`]).
+    pub fn set_speed(&self, speed: f32) -> WebResult<()> {
+        self.run(&shim::speed_call(speed))
+    }
+
     /// Mutes or unmutes all sound from the page.
     pub fn set_muted(&self, muted: bool) -> WebResult<()> {
         set_muted(&self.webview, muted)

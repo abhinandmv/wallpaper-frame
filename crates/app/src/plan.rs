@@ -9,7 +9,7 @@ use wf_settings::{FitMode, MonitorLayout, Settings};
 pub const ALL_SCREENS: &str = "*";
 
 /// Playback speeds offered in the tray menu.
-pub const SPEEDS: [f32; 7] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+pub const SPEEDS: [f32; 8] = [0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
 /// Menu position of `speed`, if it is one of [`SPEEDS`].
 pub fn speed_index(speed: f32) -> Option<usize> {
@@ -168,7 +168,7 @@ mod tests {
         for (i, s) in SPEEDS.iter().enumerate() {
             assert_eq!(speed_index(*s), Some(i));
         }
-        assert_eq!(speed_index(1.0), Some(3));
+        assert_eq!(speed_index(1.0), Some(4));
         assert_eq!(speed_index(0.3), None);
         assert_eq!(SPEEDS[0], wf_settings::SPEED_RANGE.0);
         assert_eq!(SPEEDS[SPEEDS.len() - 1], wf_settings::SPEED_RANGE.1);

@@ -46,7 +46,9 @@ fn main() {
     if wf_worker::is_worker_launch() {
         return worker::run();
     }
-    let guard = match single_instance::acquire() {
+    // WF_INSTANCE names a separate single-instance slot, so a test copy can run beside yours.
+    let instance = std::env::var("WF_INSTANCE").ok().filter(|v| !v.is_empty());
+    let guard = match single_instance::acquire_as(instance.as_deref().unwrap_or(single_instance::APP_ID)) {
         Ok(Instance::Primary(guard)) => guard,
         Ok(Instance::Secondary) => return, // the running copy opens its manager window
         Err(e) => {
@@ -73,8 +75,12 @@ fn main() {
     let first = match file_arg {
         Some(p) => Some(live::resolve_pick(p)),
         None if has_wallpaper(&settings) || tray_only => None,
-        None => match system::choose_file() {
-            Some(p) => Some(live::resolve_pick(p)),
+        // First run: the pick is copied into the wallpaper folder, like "Choose file…" does.
+        None => match system::choose_wallpapers(None, false).into_iter().next() {
+            Some(p) => {
+                let added = library::add_files(&[PathBuf::from(&p)], &settings.library_dir());
+                Some(added.added.first().and_then(|a| library::playable(a)).unwrap_or(p))
+            }
             None => return,
         },
     };

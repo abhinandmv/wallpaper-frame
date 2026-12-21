@@ -26,6 +26,13 @@ const bridge = (() => {
       const id = seq;
       return new Promise((resolve) => { waiting.set(id, resolve); host.postMessage({ seq: id, req }); });
     },
+    /** Like call, with dropped File objects attached (the app reads their real paths). */
+    callWithFiles(req, files) {
+      if (!host || !host.postMessageWithAdditionalObjects) return Promise.resolve({ kind: 'error', message: 'Dropping files needs a newer WebView2 runtime. Use Add wallpapers… instead.' });
+      seq += 1;
+      const id = seq;
+      return new Promise((resolve) => { waiting.set(id, resolve); host.postMessageWithAdditionalObjects({ seq: id, req }, files); });
+    },
     on(name, fn) { if (!listeners.has(name)) listeners.set(name, []); listeners.get(name).push(fn); },
   };
 })();
@@ -118,11 +125,13 @@ const ui = {
   state: null, version: '', theme: null, page: 'library', selected: null,
   filter: { text: '', kind: 'all', sort: 'title', favs: false },
   monitor: null, playlist: null, scan: null,
-  workshop: { query: { text: '', sort: 'trend', page: 1 }, page: null, busy: false },
+  workshop: { query: { text: '', sort: 'trend', page: 1 }, page: null, busy: false, view: 'installed' },
   online: { query: { source: 'wallhaven', text: '', page: 1 }, page: null, busy: false },
   downloads: {},
 };
-const byId = (id) => ui.state && ui.state.items.find((i) => i.id === id);
+/** Library items plus installed Workshop wallpapers: everything that can be shown. */
+const allItems = () => (ui.state ? ui.state.items.concat(ui.state.workshop || []) : []);
+const byId = (id) => allItems().find((i) => i.id === id);
 
 async function request(req, quiet) {
   const res = await bridge.call(req);
@@ -214,6 +223,7 @@ function pageLibrary() {
     search,
     select([['title', 'Sort: Name'], ['kind', 'Sort: Type'], ['size', 'Sort: Size'], ['favourite', 'Sort: Favourites first']], ui.filter.sort, (v) => { ui.filter.sort = v; render(); }, 'Sort'),
     h('button', { class: 'btn', onClick: () => request({ op: 'scan_library' }), disabled: ui.state.scanning }, ui.state.scanning ? 'Scanning…' : 'Rescan'),
+    h('button', { class: 'btn primary', 'data-key': 'add-wallpapers', onClick: () => request({ op: 'add_wallpapers' }) }, 'Add wallpapers…'),
   ];
   const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Filter by type' },
     kinds.map(([v, t]) => h('button', { class: 'chip', 'aria-pressed': String(ui.filter.kind === v), onClick: () => { ui.filter.kind = v; render(); } }, t)),
@@ -234,9 +244,10 @@ function pageLibrary() {
   const body = h('div', { class: 'body' },
     cards.length ? h('div', { class: 'grid' }, cards)
       : h('div', { class: 'empty' }, h('b', {}, ui.state.items.length ? 'Nothing matches' : 'Your library is empty'),
-        ui.state.items.length ? 'Try another search or filter.' : 'Add a folder with wallpapers in Settings › Library folders.'));
+        ui.state.items.length ? 'Try another search or filter.' : 'Use Add wallpapers… or drop videos, pictures, GIFs, pages or .zip/.7z files here. They are copied into your wallpaper folder.'));
   const sel = byId(ui.selected);
-  return [header('Library', tools), h('div', { class: 'toolbar' }, chips, h('span', { class: 'muted' }, `${list.length} of ${ui.state.items.length}`)), scan,
+  return [header('Library', tools), h('div', { class: 'toolbar' }, chips,
+    h('span', { class: 'muted', title: ui.state.library_folder }, `${list.length} of ${ui.state.items.length} in ${ui.state.library_folder.split(/[\\/]/).pop() || ui.state.library_folder}`)), scan,
     h('div', { class: 'split' }, body, sel ? details(sel) : null)];
 }
 
@@ -278,7 +289,26 @@ function details(item) {
       item.deletable ? h('button', { class: 'btn danger', onClick: () => {
         if (window.confirm(`Delete "${item.title}" from your library? Its files will be removed.`)) { ui.selected = null; request({ op: 'delete_item', id: item.id }); }
       } }, 'Delete') : null),
+    speedEditor(item),
     item.properties.length ? propsEditor(item) : null);
+}
+
+/* per-wallpaper speed (the global speed lives in Settings) */
+const ANIMATED = ['video', 'gif', 'web', 'scene', 'live2d'];
+function speedEditor(item) {
+  if (item.kind === 'application') return h('div', { class: 'muted', style: 'font-size:12px' }, 'Speed: not supported for programs.');
+  if (!ANIMATED.includes(item.kind)) return null;
+  const global = ui.state.settings.speed;
+  const own = item.speed !== null && item.speed !== undefined;
+  const value = own ? item.speed : global;
+  const out = h('span', { class: 'val' }, `${value.toFixed(2)}×`);
+  return h('section', { class: 'props', 'aria-label': 'Speed', 'data-key': 'speed-editor' },
+    row('Speed', own ? 'Just this wallpaper' : `Global speed (${global.toFixed(2)}×)`,
+      h('input', { type: 'range', min: 0.1, max: 2, step: 0.05, value, 'aria-label': 'Speed of this wallpaper',
+        onInput: (e) => { out.textContent = `${Number(e.target.value).toFixed(2)}×`; },
+        onChange: (e) => request({ op: 'set_speed', id: item.id, speed: Number(e.target.value) }) }), out),
+    own ? h('div', { style: 'display:flex;justify-content:flex-end' },
+      h('button', { class: 'btn ghost', onClick: () => request({ op: 'set_speed', id: item.id, speed: null }) }, 'Use global speed')) : null);
 }
 
 /* user properties */
@@ -289,25 +319,26 @@ function propsEditor(item) {
     request({ op: 'set_property', id: item.id, key, value }, false);
   };
   const rows = item.properties.map((p) => {
-    const label = p.label || p.key;
+    const name = p.label || p.key;
+    const label = p.label ? (p.full_label ? h('span', { title: p.full_label }, p.label) : p.label) : (p.control === 'text' || p.control === 'group' ? '' : p.key);
     switch (p.control) {
       case 'bool': case 'checkbox':
-        return row(label, null, toggle(!!p.value, (v) => send(p.key, v), label));
+        return row(label, null, toggle(!!p.value, (v) => send(p.key, v), name));
       case 'slider': {
         const out = h('span', { class: 'val' }, Number(p.value).toFixed(p.step && p.step >= 1 ? 0 : 2));
-        return row(label, null, h('input', { type: 'range', min: p.min ?? 0, max: p.max ?? 1, step: p.step ?? 0.01, value: p.value, 'aria-label': label,
+        return row(label, null, h('input', { type: 'range', min: p.min ?? 0, max: p.max ?? 1, step: p.step ?? 0.01, value: p.value, 'aria-label': name,
           onInput: (e) => { out.textContent = Number(e.target.value).toFixed(p.step && p.step >= 1 ? 0 : 2); },
           onChange: (e) => send(p.key, Number(e.target.value)) }), out);
       }
       case 'color':
-        return row(label, null, h('input', { type: 'color', value: p.value || '#000000', 'aria-label': label, onChange: (e) => send(p.key, e.target.value) }));
+        return row(label, null, h('input', { type: 'color', value: p.value || '#000000', 'aria-label': name, onChange: (e) => send(p.key, e.target.value) }));
       case 'combo':
-        return row(label, null, h('select', { 'aria-label': label, onChange: (e) => {
+        return row(label, null, h('select', { 'aria-label': name, onChange: (e) => {
           const opt = p.options[Number(e.target.value)];
           if (opt) send(p.key, opt.value);
         } }, p.options.map((o, i) => h('option', { value: String(i), selected: String(o.value) === String(p.value) }, o.label || String(o.value)))));
       case 'textinput':
-        return row(label, null, h('input', { type: 'text', value: p.value ?? '', 'aria-label': label, onChange: (e) => send(p.key, e.target.value) }));
+        return row(label, null, h('input', { type: 'text', value: p.value ?? '', 'aria-label': name, onChange: (e) => send(p.key, e.target.value) }));
       case 'file': case 'directory': {
         const shown = h('span', { class: 'muted', style: 'max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, p.value || 'None');
         return row(label, null, shown, h('button', { class: 'btn', onClick: async () => {
@@ -334,7 +365,7 @@ function pickWallpapers(title, multi) {
     const grid = h('div', { class: 'grid' });
     const fill = () => {
       const q = text.toLowerCase();
-      grid.replaceChildren(...ui.state.items.filter((i) => !q || i.title.toLowerCase().includes(q)).map((i) =>
+      grid.replaceChildren(...allItems().filter((i) => !q || i.title.toLowerCase().includes(q)).map((i) =>
         h('div', { class: 'card', role: 'button', tabindex: '0', 'aria-selected': String(chosen.has(i.id)), onClick: () => {
           if (!multi) { dlg.close(); resolve([i.id]); return; }
           if (chosen.has(i.id)) chosen.delete(i.id); else chosen.add(i.id);
@@ -507,7 +538,7 @@ function pageSettings() {
       row('Volume', null, h('input', { type: 'range', min: 0, max: 100, value: s.sound.volume, 'aria-label': 'Volume', disabled: s.sound.muted,
         onInput: (e) => { vol.textContent = `${e.target.value}%`; }, onChange: (e) => edit((st) => { st.sound.volume = Number(e.target.value); }) }), vol)),
     h('div', { class: 'panel' }, h('h2', {}, 'Playback'),
-      row('Speed', 'Video and animation speed', h('input', { type: 'range', min: 0.25, max: 2, step: 0.05, value: s.speed, 'aria-label': 'Speed',
+      row('Speed', 'For every wallpaper without its own speed', h('input', { type: 'range', min: 0.1, max: 2, step: 0.05, value: s.speed, 'aria-label': 'Speed',
         onInput: (e) => { spd.textContent = `${Number(e.target.value).toFixed(2)}×`; }, onChange: (e) => edit((st) => { st.speed = Number(e.target.value); }) }), spd)),
     h('div', { class: 'panel' }, h('h2', {}, 'General'),
       row('Start with Windows', null, toggle(s.start_with_windows, (v) => edit((st) => { st.start_with_windows = v; }), 'Start with Windows')),
@@ -518,14 +549,14 @@ function pageSettings() {
       ui.state.update ? row(`Version ${ui.state.update} is available`, 'wallpaper frame restarts to finish', ui.downloads.update
         ? h('div', { class: 'progress' }, h('i', { style: `width:${ui.downloads.update.total ? 100 * ui.downloads.update.done / ui.downloads.update.total : 5}%` }))
         : h('button', { class: 'btn primary', onClick: () => { ui.downloads.update = { done: 0, total: 0 }; render(); request({ op: 'install_update' }).then((r) => { if (r.kind === 'error') { delete ui.downloads.update; render(); } }); } }, 'Install')) : null),
-    h('div', { class: 'panel' }, h('div', { style: 'display:flex;align-items:center;margin-bottom:6px' }, h('h2', { style: 'margin:0 auto 0 0' }, 'Library folders'),
-      h('button', { class: 'btn', onClick: async () => {
-        const r = await bridge.call({ op: 'pick_path', pick: 'folder' });
-        if (r.kind === 'path' && r.path) request({ op: 'add_library_folder', path: r.path });
-      } }, 'Add folder…')),
-    ui.state.library_folders.map((f) => h('div', { class: 'row' }, h('div', { class: 'lbl', style: 'word-break:break-all' }, f),
-      h('button', { class: 'icon-btn', 'aria-label': `Remove ${f}`, onClick: () => request({ op: 'remove_library_folder', path: f }) }, icon('x')))),
-    ui.state.library_folders.length ? null : h('div', { class: 'muted' }, 'No folders. Steam Workshop wallpapers are found on their own.')),
+    h('div', { class: 'panel' }, h('h2', {}, 'Wallpaper folder'),
+      h('div', { class: 'muted', style: 'font-size:12px;margin-bottom:6px' }, 'The Library shows only the wallpapers in this folder (and its subfolders). Nothing else on your PC is scanned.'),
+      row(h('span', { style: 'word-break:break-all' }, ui.state.library_folder), null,
+        h('button', { class: 'btn', onClick: () => request({ op: 'open_library_folder' }) }, 'Open folder'),
+        h('button', { class: 'btn', onClick: async () => {
+          const r = await bridge.call({ op: 'pick_path', pick: 'folder' });
+          if (r.kind === 'path' && r.path) request({ op: 'set_library_folder', path: r.path });
+        } }, 'Change folder…'))),
     h('div', { class: 'panel' }, h('h2', {}, 'About'),
       h('div', {}, h('b', {}, 'wallpaper frame'), ` — version ${ui.version}`),
       h('div', { class: 'muted', style: 'font-size:13px;margin-top:4px' }, 'Animated wallpapers for Windows.')))];
@@ -562,21 +593,66 @@ function searchBar(kind, extra) {
     extra, h('input', { type: 'search', class: 'search', placeholder: 'Search', 'aria-label': 'Search', 'data-key': `${kind}-search`, value: box.query.text, onInput: (e) => { box.query.text = e.target.value; } }),
     h('button', { class: 'btn primary', type: 'submit' }, box.busy ? 'Searching…' : 'Search'));
 }
+/** Why the Workshop has nothing, and what to do about it; null when all is well. */
+const STEAM_REASONS = {
+  no_steam: ['Steam isn\'t installed', 'Workshop wallpapers come through Steam.', 'Get Steam'],
+  no_wallpaper_engine: ['Wallpaper Engine isn\'t installed on this PC',
+    'Steam only downloads Workshop wallpapers for people who own Wallpaper Engine, and scene wallpapers also need its files. Your own videos, images, GIFs, web pages, Live2D models and free online wallpapers still work.',
+    'Wallpaper Engine on Steam'],
+};
+function steamPanel(installedView) {
+  const st = ui.state.steam;
+  const r = STEAM_REASONS[st];
+  if (r) {
+    return h('div', { class: 'panel', role: 'status', 'data-key': `steam-${st}` }, h('h2', {}, r[0]), h('div', { class: 'muted', style: 'margin-bottom:10px' }, r[1]),
+      h('button', { class: 'btn primary', onClick: () => request({ op: 'open_steam_store' }) }, r[2]));
+  }
+  if (installedView && st === 'no_items') {
+    return h('div', { class: 'panel', role: 'status', 'data-key': 'steam-no_items' }, h('h2', {}, 'No Workshop wallpapers yet'),
+      h('div', { class: 'muted' }, 'Subscribe to one in Browse and Steam will download it here.'));
+  }
+  return null;
+}
+function subscribe(id) {
+  const r = STEAM_REASONS[ui.state.steam];
+  if (r) { toast(`${r[0]}. ${r[1]}`, 'warning'); return; }
+  request({ op: 'workshop_subscribe', id });
+}
 function pageWorkshop() {
   const box = ui.workshop;
   const sort = select([['trend', 'Trending'], ['recent', 'Newest'], ['top', 'Most popular'], ['subscribed', 'Most subscribed']], box.query.sort, (v) => { box.query.sort = v; }, 'Sort');
-  return [header('Workshop', searchBar('workshop', sort)), h('div', { class: 'body' },
-    h('div', { class: 'muted', style: 'margin-bottom:12px' }, 'Wallpapers you subscribe to on the Steam Workshop appear in your library automatically.'),
+  const views = seg([['installed', 'Installed'], ['browse', 'Browse']], box.view, (v) => { box.view = v; render(); }, 'Workshop view');
+  if (box.view === 'installed') return pageInstalled(views);
+  return [header('Workshop', views, searchBar('workshop', sort)), h('div', { class: 'body' },
+    steamPanel(false),
+    h('div', { class: 'muted', style: 'margin-bottom:12px' }, 'Wallpapers you subscribe to in Steam show up under Installed (they need Wallpaper Engine on Steam).'),
     remoteGrid(box.page, (r) => r.installed
       ? h('button', { class: 'btn', onClick: () => request({ op: 'workshop_unsubscribe', id: r.id }) }, 'Unsubscribe')
-      : h('button', { class: 'btn primary', onClick: () => request({ op: 'workshop_subscribe', id: r.id }) }, 'Subscribe')),
+      : h('button', { class: 'btn primary', onClick: () => subscribe(r.id) }, 'Subscribe')),
     box.page ? pager(box, 'workshop') : null)];
+}
+/** Installed Workshop wallpapers: Steam keeps them up to date; they are not in the Library. */
+function pageInstalled(views) {
+  const items = (ui.state.workshop || []).slice().sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true }));
+  const cards = items.map((item) => h('div', { class: 'card', role: 'button', tabindex: '0', 'aria-selected': String(ui.selected === item.id), 'aria-label': item.title,
+    onClick: () => { ui.selected = item.id; render(); },
+    onKeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); ui.selected = item.id; render(); } } },
+  thumb(item),
+  h('div', { class: 'info' }, h('div', { class: 'title', title: item.title }, item.title),
+    h('div', { class: 'meta' }, h('span', { class: 'kind' }, KIND_LABEL[item.kind] || item.kind), h('span', {}, fmtBytes(item.size_bytes))),
+    h('div', { style: 'margin-top:8px' }, h('button', { class: 'btn primary', onClick: (e) => { e.stopPropagation(); request({ op: 'set_wallpaper', id: item.id, monitor: null }); } }, 'Set as wallpaper')))));
+  const sel = items.find((i) => i.id === ui.selected);
+  const panel = steamPanel(true);
+  const body = h('div', { class: 'body' }, panel,
+    cards.length ? h('div', { class: 'muted', style: 'margin-bottom:12px' }, `${items.length} installed from the Steam Workshop. Subscribe or unsubscribe under Browse.`) : null,
+    cards.length ? h('div', { class: 'grid' }, cards) : (panel ? null : h('div', { class: 'empty' }, h('b', {}, 'No Workshop wallpapers installed'), 'Subscribe to wallpapers under Browse; Steam downloads them here.')));
+  return [header('Workshop', views), h('div', { class: 'split' }, body, sel ? details(sel) : null)];
 }
 function pageOnline() {
   const box = ui.online;
   const src = select([['wallhaven', 'Wallhaven'], ['nasa', 'NASA'], ['wikimedia', 'Wikimedia Commons']], box.query.source, (v) => { box.query.source = v; }, 'Source');
   return [header('Online', searchBar('online', src)), h('div', { class: 'body' },
-    h('div', { class: 'muted', style: 'margin-bottom:12px' }, 'Free wallpapers from public sources. Downloads go into your library.'),
+    h('div', { class: 'muted', style: 'margin-bottom:12px' }, 'Free wallpapers from public sources. Downloads go into the Downloads folder inside your wallpaper folder.'),
     remoteGrid(box.page, (r) => {
       const key = `${r.source}:${r.id}`;
       const d = ui.downloads[key];
@@ -600,7 +676,7 @@ bridge.on('online_results', (e) => { ui.online.page = e.page; ui.online.busy = f
 bridge.on('download_progress', (e) => { ui.downloads[e.key] = { done: e.done, total: e.total }; if (ui.page === 'online' || e.key === 'update') render(); });
 bridge.on('download_finished', (e) => {
   delete ui.downloads[e.key];
-  const what = e.key === 'update' ? 'Update downloaded; restarting…' : 'Downloaded to your library.';
+  const what = e.key === 'update' ? 'Update downloaded; restarting…' : 'Downloaded to your wallpaper folder.';
   toast(e.error ? `Download failed: ${e.error}` : what, e.error ? 'error' : 'info');
   render();
 });
@@ -609,6 +685,15 @@ bridge.on('download_finished', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && e.key.toLowerCase() === 'f' && ui.page === 'library') { e.preventDefault(); const s = document.querySelector('[data-key="lib-search"]'); if (s) s.focus(); }
   if (e.key === 'Escape' && ui.selected && !document.querySelector('dialog[open]')) { ui.selected = null; render(); }
+});
+// Files dropped anywhere on the window are copied into the wallpaper folder.
+document.addEventListener('dragover', (e) => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'; });
+document.addEventListener('drop', (e) => {
+  e.preventDefault();
+  const files = e.dataTransfer ? [...e.dataTransfer.files] : [];
+  if (!files.length) return;
+  ui.page = 'library'; render();
+  bridge.callWithFiles({ op: 'add_wallpapers' }, files).then((r) => { if (r.kind === 'error') toast(r.message, 'error'); });
 });
 document.addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea')) e.preventDefault(); });
 (async () => {

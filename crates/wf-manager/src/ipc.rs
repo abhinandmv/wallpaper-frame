@@ -21,7 +21,8 @@ pub enum Request {
     /// The page has loaded; answered by the manager itself with [`Response::Welcome`].
     Ready,
     GetState,
-    /// Rescan every library folder; progress arrives as [`Event::ScanProgress`].
+    /// Rescan the wallpaper folder (and installed Workshop items); progress arrives as
+    /// [`Event::ScanProgress`].
     ScanLibrary,
     /// `monitor: None` means every monitor.
     SetWallpaper {
@@ -33,7 +34,7 @@ pub enum Request {
         id: String,
         on: bool,
     },
-    /// Only for items inside our own downloads folder; check with [`guard::check_deletable`].
+    /// Only for items inside the wallpaper folder; check with [`guard::check_deletable`].
     DeleteItem {
         id: String,
     },
@@ -46,6 +47,12 @@ pub enum Request {
     ResetProperties {
         id: String,
     },
+    /// This wallpaper's own speed (0.1–2); `None` goes back to the global speed.
+    SetSpeed {
+        id: String,
+        #[serde(default)]
+        speed: Option<f32>,
+    },
     /// Replaces all settings (layout, fit, playlists, pause rules, sound, …).
     SaveSettings {
         settings: Settings,
@@ -57,11 +64,17 @@ pub enum Request {
     SetPauseMaximized {
         on: bool,
     },
-    AddLibraryFolder {
+    /// Make `path` the wallpaper folder; the Library then shows only what is inside it.
+    SetLibraryFolder {
         path: String,
     },
-    RemoveLibraryFolder {
-        path: String,
+    /// Open the wallpaper folder in Explorer.
+    OpenLibraryFolder,
+    /// Copy files into the wallpaper folder (archives are unpacked there). The window sets
+    /// `paths` to the files dropped on the page; empty means "ask with a file dialog".
+    AddWallpapers {
+        #[serde(default)]
+        paths: Vec<String>,
     },
     /// Show the wallpaper's folder in Explorer.
     OpenFolder {
@@ -85,6 +98,9 @@ pub enum Request {
     WorkshopUnsubscribe {
         id: String,
     },
+    /// Where to get what the Workshop needs: Steam's download page without Steam, else
+    /// Wallpaper Engine's store page.
+    OpenSteamStore,
     /// Free online sources; results arrive as [`Event::OnlineResults`].
     OnlineSearch {
         query: RemoteQuery,
@@ -236,7 +252,12 @@ pub struct State {
     pub items: Vec<WallpaperInfo>,
     pub monitors: Vec<MonitorInfo>,
     pub settings: Settings,
-    pub library_folders: Vec<String>,
+    /// The wallpaper folder the Library shows.
+    pub library_folder: String,
+    /// Installed Steam Workshop wallpapers (not part of the Library).
+    pub workshop: Vec<WallpaperInfo>,
+    /// Why the Workshop may have nothing: no Steam, no Wallpaper Engine, no items yet.
+    pub steam: wf_library::SteamStatus,
     pub favourites: Vec<String>,
     pub paused: bool,
     pub pause_maximized: bool,
@@ -300,7 +321,9 @@ pub struct WallpaperInfo {
     pub rating: Option<String>,
     pub workshop_id: Option<String>,
     pub properties: Vec<Property>,
-    /// True when the item lives inside our downloads folder and may be deleted.
+    /// Its own speed, when it has one (else the global speed applies).
+    pub speed: Option<f32>,
+    /// True when the item lives inside the wallpaper folder and may be deleted.
     pub deletable: bool,
 }
 
@@ -311,8 +334,10 @@ pub struct Property {
     pub key: String,
     /// Lower-case: `bool`, `slider`, `color`, `combo`, `textinput`, `file`, `directory`, `text`, …
     pub control: String,
-    /// Plain text (HTML tags stripped).
+    /// Plain text (HTML tags stripped), cleaned up: see [`friendly_label`].
     pub label: String,
+    /// The whole label when `label` had to be shortened (for a tooltip); else empty.
+    pub full_label: String,
     /// Current value; colours as `#rrggbb`.
     pub value: Value,
     pub min: Option<f64>,
@@ -329,7 +354,7 @@ pub struct Choice {
 }
 
 impl WallpaperInfo {
-    /// Builds the page view of a scanned item. `managed_root` is our downloads folder.
+    /// Builds the page view of a scanned item. `managed_root` is the wallpaper folder.
     pub fn from_item(item: &Item, managed_root: &Path) -> Self {
         let kind = serde_json::to_value(item.kind)
             .ok()
@@ -356,6 +381,7 @@ impl WallpaperInfo {
             properties: manifest
                 .map(|m| m.settings.iter().map(Property::from_setting).collect())
                 .unwrap_or_default(),
+            speed: None,
             deletable: guard::check_deletable(&own_path, managed_root).is_ok(),
         }
     }
@@ -389,9 +415,11 @@ impl Property {
                     .collect()
             })
             .unwrap_or_default();
+        let (label, full_label) = friendly_label(&s.key, &control, &s.label);
         Property {
             key: s.key.clone(),
-            label: wf_web::strip_label_tags(&s.label),
+            label,
+            full_label,
             control,
             value,
             min: num("min"),
@@ -403,6 +431,71 @@ impl Property {
             options,
         }
     }
+}
+
+/// Longest label shown in full; longer ones are cut with "…".
+const LABEL_MAX: usize = 60;
+
+/// Wallpaper Engine's own property names (localisation keys) and what to call them.
+const BUILT_IN_LABELS: [(&str, &str); 6] = [
+    ("ui_browse_properties_scheme_color", "Scheme colour"),
+    ("ui_browse_properties_alignment", "Alignment"),
+    ("ui_browse_properties_volume", "Volume"),
+    ("ui_browse_properties_playback_rate", "Playback speed"),
+    ("ui_browse_properties_image", "Image"),
+    ("ui_browse_properties_audio_processing", "Audio processing"),
+];
+
+/// A readable label and, when it was shortened, the full text. Known Wallpaper Engine names
+/// get proper words; labels that are only an image, a link or squashed markup fall back to
+/// the key in words (or nothing, for headings); very long text is cut.
+pub fn friendly_label(key: &str, control: &str, raw: &str) -> (String, String) {
+    let text = wf_web::strip_label_tags(raw);
+    let lookup = |k: &str| BUILT_IN_LABELS.iter().find(|(id, _)| k.eq_ignore_ascii_case(id)).map(|(_, l)| l.to_string());
+    if let Some(known) = lookup(text.trim()).or_else(|| lookup(key)) {
+        return (known, String::new());
+    }
+    let lower = text.to_ascii_lowercase();
+    let junk = text.trim().is_empty()
+        || lower.contains("http")
+        || lower.contains("www.")
+        || lower.starts_with("imgsrc")
+        || lower.starts_with("ui_")
+        || text.split_whitespace().any(|w| w.chars().count() > 40);
+    if junk {
+        let heading = matches!(control, "text" | "group");
+        return (if heading { String::new() } else { humanise(key) }, String::new());
+    }
+    if text.chars().count() > LABEL_MAX {
+        let cut: String = text.chars().take(LABEL_MAX - 1).collect();
+        return (format!("{}…", cut.trim_end()), text);
+    }
+    (text, String::new())
+}
+
+/// `scheme_color`, `schemeColor`, `ui_browse_properties_x` → "Scheme color", "X".
+fn humanise(key: &str) -> String {
+    let key = ["ui_browse_properties_", "ui_editor_properties_"]
+        .iter()
+        .find_map(|p| key.strip_prefix(p))
+        .unwrap_or(key);
+    let mut words = String::new();
+    let mut prev_lower = false;
+    for c in key.chars() {
+        if c == '_' || c == '-' || c == '.' || c == ' ' {
+            words.push(' ');
+            prev_lower = false;
+        } else {
+            if c.is_uppercase() && prev_lower {
+                words.push(' ');
+            }
+            prev_lower = c.is_lowercase() || c.is_ascii_digit();
+            words.extend(c.to_lowercase());
+        }
+    }
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = words.chars();
+    chars.next().map_or_else(|| key.to_string(), |f| f.to_uppercase().chain(chars).collect())
 }
 
 /// Bytes used by a file or a folder tree (unreadable parts count as 0).

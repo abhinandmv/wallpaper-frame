@@ -9,7 +9,8 @@ pub use catalog::{Catalog, Item, stable_id};
 pub use manifest::{Kind, LibraryError, Manifest, Setting, join_inside};
 pub use relaxed::{clean_json, parse_relaxed};
 pub use steam::{
-    WE_APP_ID, assets_dir, installed_workshop_dirs, parse_library_folders, steam_root,
+    SteamStatus, WE_APP_ID, assets_dir, installed_workshop_dirs, parse_library_folders, steam_root,
+    steam_status, steam_status_in,
     workshop_dir, workshop_dirs_in,
 };
 
