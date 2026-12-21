@@ -72,18 +72,10 @@ fn main() {
     {
         settings.screen_mut(plan::ALL_SCREENS).wallpaper = Some(old);
     }
-    let first = match file_arg {
-        Some(p) => Some(live::resolve_pick(p)),
-        None if has_wallpaper(&settings) || tray_only => None,
-        // First run: the pick is copied into the wallpaper folder, like "Choose file…" does.
-        None => match system::choose_wallpapers(None, false).into_iter().next() {
-            Some(p) => {
-                let added = library::add_files(&[PathBuf::from(&p)], &settings.library_dir());
-                Some(added.added.first().and_then(|a| library::playable(a)).unwrap_or(p))
-            }
-            None => return,
-        },
-    };
+    // opened by hand (Start menu, shortcut, installer) with nothing to play: show the window,
+    // where the Library offers wallpapers; start-with-Windows (--tray) stays in the tray
+    let show_window = !tray_only && file_arg.is_none();
+    let first = file_arg.map(live::resolve_pick);
 
     let tray = match tray::create_window() {
         Ok(h) => h,
@@ -105,6 +97,9 @@ fn main() {
     app.reattach();
     if let Some(p) = first {
         app.set_wallpaper(p, plan::ALL_SCREENS);
+    }
+    if show_window {
+        app.open_manager();
     }
 
     let mut msg = MSG::default();
