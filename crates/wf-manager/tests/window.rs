@@ -113,7 +113,7 @@ fn manager_window_answers_the_page_and_frees_webview2_on_close() {
     assert_eq!(items.len(), 4, "{res}");
     let aurora = items.iter().find(|i| i["title"] == "Aurora Drift").unwrap();
     assert_eq!(aurora["kind"], "web");
-    assert_eq!(aurora["properties"].as_array().unwrap().len(), 8);
+    assert_eq!(aurora["properties"].as_array().unwrap().len(), 2, "only speed and music are shown");
     let id = aurora["id"].as_str().unwrap().to_string();
     let peak = items.iter().find(|i| i["title"] == "Downloaded Peak").unwrap();
     assert_eq!(peak["deletable"], true);

@@ -438,7 +438,7 @@ mod tests {
             lib.join("web/project.json"),
             r#"{ "title": "Glow", "type": "web", "file": "index.html", "general": { "properties": {
                 "speed": { "type": "slider", "value": 2, "min": 0, "max": 10 },
-                "tint": { "type": "color", "value": "0 0 1" },
+                "tint": { "type": "color", "text": "Clock colour", "value": "0 0 1" },
                 "label": { "type": "text", "text": "hello" } } } }"#,
         )
         .unwrap();

@@ -491,6 +491,53 @@ fn extracts_a_jpeg_frame_from_a_local_video() {
 }
 
 #[test]
+fn only_music_and_time_properties_are_shown() {
+    use crate::ipc::is_music_or_time as keep;
+    for (key, label) in [
+        ("clock", "• Clock [Часы]"),
+        ("clockcolor", "时钟颜色 Color"),
+        ("showseconds", "Show Seconds"),
+        ("use24hsystem", "Use 24h system"),
+        ("_12hmode", "12h mode"),
+        ("_1", "显示星期"),
+        ("date", "日期 Date"),
+        ("daycolor", "星期颜色 Color"),
+        ("showtime", "Show time"),
+        ("datelanguage", "Language"),
+        ("musicplayer", "Music Player"),
+        ("musicvolume", "Music Volume"),
+        ("mediainfo", "Media Info"),
+        ("audioresponse", "音频响应 Audio Response"),
+        ("visualizer", "• Visualizer [Визуализатор]"),
+        ("bbr", "-🔻时间设置🔻-"),
+        ("x", "ui_browse_properties_volume"),
+        ("speed", "Drift speed"),
+        ("newproperty", "Speed"),
+    ] {
+        assert!(keep(key, label), "{key} / {label}");
+    }
+    for (key, label) in [
+        ("rtxlightrequiresademandinggraphicscard", "• RTX LIGHT + LIGHT BACKGROUND [REQUIRES A DEMANDING GRAPHICS CARD]"),
+        ("rainforsounds", "• Rain for sounds [Дождь под звуки]"),
+        ("colorsmoke1", "• Color smoke 1 [Цвет дыма]"),
+        ("fireflies", "• Fireflies [Светлячки]"),
+        ("schemecolor", "ui_browse_properties_scheme_color"),
+        ("timespeed", "时间倍速 time speed"),
+        ("newproperty22", "运行时间 Opacity"),
+        ("t2", "Lifetime 不透明度 Opacity"),
+        ("camerashakespeed", "Camera shake speed"),
+        ("showfps", "Show FPS"),
+        ("updatecheck", "Candidate updates"),
+        ("cnen2", "语言 Language: EN ☑ / 中文 ☐"),
+        ("t", "T诞生时间Birth Time (dt*Kt*n )"),
+        ("_12", "制作：SYKM Music: Melodysheep - Ether关注：有问题可以B站留言"),
+        ("_2", "如果你想玩转此壁纸，请务必仔细阅读下面的文字：1.壁纸是实时解算模拟三个恒星和一个行星的天体运动的，不是固定视频；"),
+    ] {
+        assert!(!keep(key, label), "{key} / {label}");
+    }
+}
+
+#[test]
 fn property_labels_are_readable() {
     use crate::ipc::friendly_label;
     let l = |key: &str, control: &str, raw: &str| friendly_label(key, control, raw);

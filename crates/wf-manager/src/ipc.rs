@@ -379,7 +379,13 @@ impl WallpaperInfo {
             rating: manifest.and_then(|m| m.rating.clone()),
             workshop_id: manifest.and_then(|m| m.workshop_id.clone()),
             properties: manifest
-                .map(|m| m.settings.iter().map(Property::from_setting).collect())
+                .map(|m| {
+                    m.settings
+                        .iter()
+                        .filter(|s| is_music_or_time(&s.key, &wf_web::strip_label_tags(&s.label)))
+                        .map(Property::from_setting)
+                        .collect()
+                })
                 .unwrap_or_default(),
             speed: None,
             deletable: guard::check_deletable(&own_path, managed_root).is_ok(),
@@ -431,6 +437,47 @@ impl Property {
             options,
         }
     }
+}
+
+/// Found anywhere in the key or label (lower-cased).
+const MUSIC_TIME_STEMS: [&str; 24] = [
+    "clock", "music", "audio", "visualiz", "visualis", "spectrum", "nowplaying", "calendar",
+    "weekday", "24h", "12h", "24hour", "12hour", // keys like `use24hsystem`, `_12hmode`
+    "音乐", "音频", "歌", "时钟", "时间", "日期", "星期", "музык", "часы", "время", "дата",
+];
+/// Whole words of the label or key, or how the key starts (`daycolor`, `mediainfo`).
+const MUSIC_TIME_WORDS: [&str; 15] = [
+    "time", "date", "dates", "day", "days", "hour", "hours", "minute", "minutes", "seconds",
+    "media", "song", "artist", "volume", "визуализатор",
+];
+/// Look like time or music but are not: simulation speed, particle life, credits.
+const NOT_MUSIC_TIME: [&str; 11] = [
+    "timescale", "time speed", "timespeed", "time factor", "timeline", "lifetime", "birth time", "时间倍",
+    "运行时间", "music:", "制作", // credits: "Music: <artist>", "制作" (made by)
+];
+
+/// Whether a Wallpaper Engine property is about music/audio or the time/date, the only ones
+/// the settings panel shows (plus a plain `speed`/`volume`). Others keep their values, unseen.
+/// Effects that merely react to sound ("Rain for sounds") count as other.
+pub fn is_music_or_time(key: &str, label: &str) -> bool {
+    let key = key.to_lowercase();
+    let mut label = label.trim().to_lowercase();
+    // Longer labels are credits or instructions that only mention music/time in passing.
+    if label.chars().count() > LABEL_MAX {
+        label.clear();
+    }
+    if ["speed", "volume"].iter().any(|w| key == *w || label == *w) {
+        return true;
+    }
+    let text = format!("{key} {label}");
+    if NOT_MUSIC_TIME.iter().any(|x| text.contains(x)) {
+        return false;
+    }
+    MUSIC_TIME_STEMS.iter().any(|s| text.contains(s))
+        || text
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| MUSIC_TIME_WORDS.contains(&w))
+        || MUSIC_TIME_WORDS.iter().any(|w| key.starts_with(w))
 }
 
 /// Longest label shown in full; longer ones are cut with "…".
