@@ -767,7 +767,7 @@ fn render(wallpaper: &str, out: &Path, size: (u32, u32), time: f32, frames: u32,
     }
     let es = |e: wf_render::RenderError| e.to_string();
     let (device, _ctx) = wf_render::create_device().map_err(es)?;
-    let opts = wf_render::LoadOptions { width: size.0, height: size.1, ..Default::default() };
+    let opts = wf_render::LoadOptions { width: size.0, height: size.1, scene_clock: true, ..Default::default() };
     let mut r = wf_render::SceneRenderer::load(&device, &src, opts).map_err(es)?;
     let rep = r.report();
     for w in rep.warnings.iter().chain(&rep.skipped) {

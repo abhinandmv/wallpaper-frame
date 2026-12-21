@@ -111,7 +111,8 @@ fn emitter(v: Value) -> Option<Emitter> {
         id: f.int("id"),
         rate: f.f32("rate").unwrap_or(5.0),
         origin: f.vec("origin", [0.0; 3]).unwrap_or([0.0; 3]),
-        directions: f.vec("directions", [1.0; 3]).unwrap_or([1.0; 3]),
+        // emitters are flat unless they spread along z
+        directions: f.vec("directions", [1.0, 1.0, 0.0]).unwrap_or([1.0, 1.0, 0.0]),
         distance_min: f.vec("distancemin", [0.0; 3]).unwrap_or([0.0; 3]),
         distance_max: f.vec("distancemax", [0.0; 3]).unwrap_or([256.0; 3]),
         params: f.rest(),

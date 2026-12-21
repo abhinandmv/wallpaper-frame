@@ -194,6 +194,8 @@ pub struct HostOptions {
     pub user_properties: Map<String, Json>,
     /// Saved `localStorage` contents (`{ "global": {...}, "screen": {...} }`), see [`ScriptHost::storage`].
     pub storage: Json,
+    /// `Date` follows scene time (`engine.runtime`) instead of the real clock: offline renders.
+    pub scene_clock: bool,
     pub log: LogFn,
 }
 
@@ -207,6 +209,7 @@ impl Default for HostOptions {
             memory_limit: 64 << 20,
             user_properties: Map::new(),
             storage: Json::Null,
+            scene_clock: false,
             log: Rc::new(|level, msg| eprintln!("[script {level:?}] {msg}")),
         }
     }
@@ -358,7 +361,7 @@ impl ScriptHost {
         let host = Self { ctx, _rt: rt, deadline, budget: options.call_budget, log, scripts: BTreeMap::new(), next_id: 1 };
         let setup = json!({
             "screen": options.screen_resolution, "canvas": options.canvas_size, "desktop": options.desktop,
-            "user": options.user_properties, "storage": options.storage,
+            "user": options.user_properties, "storage": options.storage, "sceneClock": options.scene_clock,
         });
         host.call("setup", (setup.to_string(),))?;
         Ok(host)

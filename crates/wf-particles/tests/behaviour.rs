@@ -678,3 +678,16 @@ fn audio_scales_turbulent_speed_and_vortex_strength() {
     };
     assert!(swirl(0.0) < 1e-3 && swirl(1.0) > 20.0, "{} {}", swirl(0.0), swirl(1.0));
 }
+
+#[test]
+fn sphere_without_directions_spawns_a_flat_ring() {
+    let mut s = sim(r#"{ "maxcount": 64,
+        "emitter": [{ "name": "sphererandom", "rate": 0, "instantaneous": 64, "distancemin": 80, "distancemax": 80 }],
+        "initializer": [{ "name": "lifetimerandom", "min": 5, "max": 5 }] }"#);
+    s.step(DT);
+    assert_eq!(s.instances().len(), 64);
+    for i in s.instances() {
+        let r = (i.position[0].powi(2) + i.position[1].powi(2)).sqrt();
+        assert!(i.position[2].abs() < 1e-3 && (r - 80.0).abs() < 1e-2, "off the ring: {:?}", i.position);
+    }
+}

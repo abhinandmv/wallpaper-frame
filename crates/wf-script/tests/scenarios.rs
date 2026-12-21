@@ -609,3 +609,21 @@ fn layers_with_the_same_name_stay_separate_when_keyed() {
     assert_eq!((ch["1480"].name.as_str(), ch["1480"].scale), ("Clock", [0.5; 3]));
     assert_eq!(ch["1480"].origin, [20.0, 0.0, 0.0], "its own origin, not the other Clock's");
 }
+
+#[test]
+fn scene_clock_moves_date_with_scene_time() {
+    // a fade keyed to Date.now(), as real wallpapers write them
+    let src = r#"
+let t0 = null;
+export function update() {
+    const now = Date.now();
+    if (t0 === null) t0 = now;
+    return (now - t0) / 1000 + (new Date().getTime() - now) / 1000;
+}
+"#;
+    let mut h = ScriptHost::new(HostOptions { scene_clock: true, ..HostOptions::default() }).unwrap();
+    let id = h.add_script("Clock", "alpha", src, Value::Number(0.0), None).unwrap();
+    h.update(&tick(0.1, 0.1));
+    h.update(&tick(9.9, 10.0));
+    assert!((number_of(&h, id) - 9.9).abs() < 1e-6, "Date should advance 9.9 s of scene time, got {}", number_of(&h, id));
+}

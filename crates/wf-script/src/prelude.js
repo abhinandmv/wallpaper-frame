@@ -512,6 +512,14 @@
         S.storage.global = Object.assign({}, o.storage.global);
         S.storage.screen = Object.assign({}, o.storage.screen);
       }
+      if (o.sceneClock) {
+        // offline renders: wall-clock time advances with scene time, not with how fast frames are made
+        const Real = Date, t0 = Real.now(), now = () => t0 + S.now * 1000;
+        globalThis.Date = class extends Real {
+          constructor(...a) { if (a.length) super(...a); else super(now()); }
+          static now() { return now(); }
+        };
+      }
     },
     addLayer(json) { addLayer(JSON.parse(json)); },
     prepare(id, layer, prop, overridesJson) {

@@ -48,11 +48,13 @@ pub struct LoadOptions {
     pub shader_cache_dir: Option<PathBuf>,
     /// Decode videos on the CPU even when the device can decode them.
     pub software_video: bool,
+    /// Scripts' `Date` follows scene time, so offline renders match a live run of the same length.
+    pub scene_clock: bool,
 }
 
 impl Default for LoadOptions {
     fn default() -> Self {
-        LoadOptions { width: 1920, height: 1080, user_values: None, quality: Quality::Medium, assets_dir: None, no_stock_assets: false, shader_cache_dir: None, software_video: false }
+        LoadOptions { width: 1920, height: 1080, user_values: None, quality: Quality::Medium, assets_dir: None, no_stock_assets: false, shader_cache_dir: None, software_video: false, scene_clock: false }
     }
 }
 
@@ -532,6 +534,7 @@ pub struct SceneRenderer {
     user: UserValues,
     quality: Quality,
     software_video: bool,
+    scene_clock: bool,
     /// Converts hardware-decoded video frames to RGBA.
     nv12: Option<Pass>,
     nodes: Vec<NodeState>,
@@ -677,6 +680,7 @@ impl SceneRenderer {
             user,
             quality: options.quality,
             software_video: options.software_video,
+            scene_clock: options.scene_clock,
             nv12: None,
             nodes: Vec::new(),
             drawables: Vec::new(),
@@ -1391,6 +1395,7 @@ impl SceneRenderer {
             screen_resolution: [f64::from(self.size.0), f64::from(self.size.1)],
             canvas_size: [f64::from(ortho[0]), f64::from(ortho[1])],
             user_properties,
+            scene_clock: self.scene_clock,
             log: Rc::new(|_, _| {}),
             ..HostOptions::default()
         };
@@ -2014,9 +2019,18 @@ impl SceneRenderer {
             }
             // rasterise at the pixel density the layer lands on screen with, so small or
             // scaled-down text stays crisp; quarter-octave steps keep scale animations cheap
-            let m = self.world(node).0;
-            let [ow, oh] = self.ortho_size();
-            let density = (m[0][0].hypot(m[0][1]).hypot(m[0][2]) * (self.size.0 as f32 / ow).max(self.size.1 as f32 / oh)).max(1e-3);
+            let world = self.world(node);
+            let m = world.0;
+            let px_per_unit = if self.perspective() {
+                // perspective: pixels per world unit at the layer's depth
+                let (view, proj, _) = self.camera(self.size.0, self.size.1);
+                let clip = (world * view * proj).transform([0.0, 0.0, 0.0, 1.0]);
+                proj.0[1][1] * self.size.1 as f32 / 2.0 / clip[3].max(1e-3)
+            } else {
+                let [ow, oh] = self.ortho_size();
+                (self.size.0 as f32 / ow).max(self.size.1 as f32 / oh)
+            };
+            let density = (m[0][0].hypot(m[0][1]).hypot(m[0][2]) * px_per_unit).max(1e-3);
             let k = 2f32.powf((density.log2() * 4.0).round() / 4.0).clamp(0.125, 4.0);
             let want = TextStyle {
                 text: st.text.clone(),

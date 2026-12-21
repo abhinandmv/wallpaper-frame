@@ -410,7 +410,7 @@ fn apply_op(op: &Op, gain: f32, k: usize, p: &mut Particle, dt: f32, t: f32, c: 
             mask,
         } => {
             let speed = lerp(speed[0], speed[1], pconst(p, k, 2));
-            let tt = (c.time + lerp(phase[0], phase[1], pconst(p, k, 3))) * timescale * scale;
+            let tt = (c.time + lerp(phase[0], phase[1], pconst(p, k, 3))) * timescale;
             let n = noise_vec3(add(scaled(p.pos, *scale), [tt, tt * 0.61, tt * 0.29]));
             p.vel = add(p.vel, scaled(mul(n, *mask), speed * gain * dt));
         }
@@ -838,7 +838,14 @@ impl Simulation {
             }),
             Shape::Sphere => {
                 let r = rng.range(e.dmin[0], e.dmax[0]);
-                mul(scaled(rng.direction(), r), e.directions)
+                // a flat shell stays a ring: pick the direction in the xy plane, not a 3D one squashed onto it
+                let dir = if e.directions[2] == 0.0 {
+                    let a = rng.range(0.0, std::f32::consts::TAU);
+                    [a.cos(), a.sin(), 0.0]
+                } else {
+                    rng.direction()
+                };
+                mul(scaled(dir, r), e.directions)
             }
             Shape::Point => [0.0; 3],
         };
