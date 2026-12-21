@@ -1,6 +1,7 @@
 //! Windows plumbing for the installer: known folders, shortcuts, the "Installed apps" entry,
 //! closing a running copy of the app, and message boxes.
 
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -244,4 +245,19 @@ pub fn close_app(dir: &Path) -> bool {
     }
     std::thread::sleep(Duration::from_millis(500));
     running_in(dir, exe).is_empty()
+}
+
+/// Sends `path` (file or folder) to the Recycle Bin, so a deletion can be undone.
+pub fn recycle(path: &Path) -> bool {
+    use windows::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW};
+    // the path list is double-NUL terminated
+    let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(from.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16,
+        ..Default::default()
+    };
+    // SAFETY: `from` outlives the call; no UI is shown.
+    unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
 }

@@ -177,7 +177,7 @@ fn uninstall(o: &Opts) -> Result<(), String> {
             heading: "Uninstall wallpaper frame".into(),
             content: "This also removes its Start menu and desktop shortcuts. Your wallpapers in its wallpapers folder are kept unless you tick the box below.".into(),
             describe: Box::new(|dir: &Path| format!("Remove it from {}", dir.display())),
-            option: ("Also delete my wallpapers and settings".into(), false),
+            option: ("Also remove my wallpapers (to the Recycle Bin) and settings".into(), false),
             action: "Uninstall".into(),
             change_dir: false,
             footer: String::new(),
@@ -224,7 +224,12 @@ fn remove(p: &Places, dir: &Path, wipe_settings: bool) -> Result<usize, String> 
     }
     win::unregister(&p.reg_key);
     let keep = setup::is_inside(&p.me, dir).then_some(p.me.as_path());
-    let stuck = setup::clear(dir, keep, !wipe_settings);
+    // wallpapers are the user's own files: they go to the Recycle Bin, never straight away
+    let walls = dir.join(setup::WALLPAPERS);
+    if wipe_settings && walls.is_dir() {
+        win::recycle(&walls);
+    }
+    let stuck = setup::clear(dir, keep, true);
     if wipe_settings {
         for var in ["APPDATA", "LOCALAPPDATA"] {
             if let Some(base) = std::env::var_os(var) {
