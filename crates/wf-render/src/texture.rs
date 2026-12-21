@@ -65,7 +65,7 @@ impl GpuTexture {
             video: None,
         };
         if tex.is_video {
-            // shortcut: videos inside scenes show mid-grey; decode with wf-media when the app wires it.
+            // Placeholder until the renderer swaps in a decoded video texture (see video.rs).
             out.pages.push(upload_rgba(device, 1, 1, &[128, 128, 128, 255])?);
             out.texture_size = (1, 1);
             out.image_size = (1, 1);
