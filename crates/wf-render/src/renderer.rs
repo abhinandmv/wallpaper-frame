@@ -2333,6 +2333,11 @@ impl SceneRenderer {
         let [ow, oh] = self.ortho_size();
         // quads are unit-sized: scale them to the layer; puppets are already in pixels
         let local = if puppet_meshes.is_empty() { Mat4::scale([size[0], size[1], 1.0]) } else { Mat4::IDENTITY };
+        let anchor = match &self.scene.nodes[d.node].kind {
+            NodeKind::Image(img) => alignment_offset(img.alignment.as_deref()),
+            _ => [0.0; 2],
+        };
+        let local = local * Mat4::translate([anchor[0] * size[0], anchor[1] * size[1], 0.0]);
         let model = if fullscreen && !self.perspective() { Mat4::scale([ow, oh, 1.0]) * Mat4::translate([ow / 2.0, oh / 2.0, 0.0]) } else { local * world };
         // fullscreen layers cover the output whatever the camera (unit quad → clip space)
         let screen_mvp = fullscreen.then(|| Mat4::scale([2.0, 2.0, 1.0]));
@@ -2510,6 +2515,15 @@ fn video_payload(bytes: &[u8]) -> Option<Vec<u8>> {
     wf_pkg::Texture::parse(bytes).ok()?.video().map(<[u8]>::to_vec)
 }
 
+/// Where an image's centre sits relative to its origin, in layer sizes, for its
+/// `alignment` (the point `origin` refers to; y points up).
+fn alignment_offset(alignment: Option<&str>) -> [f32; 2] {
+    let a = alignment.unwrap_or("center").to_ascii_lowercase();
+    let x = if a.contains("left") { 0.5 } else if a.contains("right") { -0.5 } else { 0.0 };
+    let y = if a.contains("top") { -0.5 } else if a.contains("bottom") { 0.5 } else { 0.0 };
+    [x, y]
+}
+
 fn mdl_mesh(device: &ID3D11Device, m: &wf_pkg::mdl::Mesh) -> Result<Mesh, RenderError> {
     let verts = mdl_vertices(m);
     if verts.is_empty() || m.indices.is_empty() {
@@ -2539,4 +2553,19 @@ fn mdl_vertices(m: &wf_pkg::mdl::Mesh) -> Vec<Vertex> {
             weights: v.weights,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::alignment_offset;
+
+    #[test]
+    fn alignment_moves_the_image_centre_away_from_its_origin() {
+        assert_eq!(alignment_offset(None), [0.0, 0.0]);
+        assert_eq!(alignment_offset(Some("center")), [0.0, 0.0]);
+        assert_eq!(alignment_offset(Some("bottomleft")), [0.5, 0.5]);
+        assert_eq!(alignment_offset(Some("topRight")), [-0.5, -0.5]);
+        assert_eq!(alignment_offset(Some("left")), [0.5, 0.0]);
+        assert_eq!(alignment_offset(Some("top")), [0.0, -0.5]);
+    }
 }
