@@ -423,6 +423,3 @@ Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 Unless you explicitly state otherwise, any contribution you submit for inclusion in this project,
 as defined in the Apache-2.0 license, is dual licensed as above, without any additional terms or
 conditions.
-
-wallpaper frame is an independent project. It is not affiliated with or endorsed by Wallpaper
-Engine, Steam, Valve Corporation or Live2D Inc. All trademarks belong to their owners.
