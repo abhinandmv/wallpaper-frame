@@ -96,6 +96,9 @@ impl Catalog {
         };
         let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
         paths.sort();
+        if let Some(item) = live2d_item(dir, &paths) {
+            return self.add(item, seen);
+        }
         for path in paths {
             if path.is_dir() {
                 if depth < MAX_DEPTH {
@@ -160,6 +163,33 @@ fn loose_item(file: &Path) -> Option<Item> {
         folder: file.parent()?.to_path_buf(),
         entry: Some(file.to_path_buf()),
         preview: matches!(kind, Kind::Image | Kind::Gif).then(|| file.to_path_buf()),
+        manifest: None,
+    })
+}
+
+/// A loose Live2D model: a folder holding a `*.model3.json` and a `.moc3`.
+/// `paths` are the folder's sorted entries.
+fn live2d_item(dir: &Path, paths: &[PathBuf]) -> Option<Item> {
+    let lower = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    let is_file_ending =
+        |p: &PathBuf, ext: &str| p.is_file() && lower(p).is_some_and(|n| n.ends_with(ext));
+    let model = paths.iter().find(|p| is_file_ending(p, ".model3.json"))?;
+    paths.iter().find(|p| is_file_ending(p, ".moc3"))?;
+    let preview = paths.iter().find(|p| {
+        is_file_ending(p, ".png")
+            && lower(p).is_some_and(|n| {
+                ["preview", "icon", "thumbnail"]
+                    .iter()
+                    .any(|w| n.starts_with(w))
+            })
+    });
+    Some(Item {
+        id: stable_id(dir),
+        title: folder_name(dir),
+        kind: Kind::Live2d,
+        folder: dir.to_path_buf(),
+        entry: Some(model.clone()),
+        preview: preview.cloned(),
         manifest: None,
     })
 }
@@ -361,6 +391,51 @@ mod tests {
         assert_eq!(cat.items.len(), 1);
         assert_eq!(cat.items[0].title, "Untitled Thing");
         assert_eq!(cat.warnings.len(), 1);
+    }
+
+    #[test]
+    fn loose_live2d_model_folders_are_one_item_without_their_textures() {
+        let s = Scratch::new("live2d");
+        for f in [
+            "Hiyori/hiyori.model3.json",
+            "Hiyori/hiyori.moc3",
+            "Hiyori/Icon.PNG",
+            "Hiyori/hiyori.2048/texture_00.png",
+            "Hiyori/texture_01.png",
+            "Hiyori/motions/idle.motion3.json",
+            "Hiyori/extra.mp4",
+            "bare/bare.model3.json",
+            "bare/bare.moc3",
+            "bare/texture_00.png",
+            "nomoc/x.model3.json",
+            "nomoc/shown.png",
+        ] {
+            s.put(&format!("collection/sub/{f}"), "x");
+        }
+        s.put(
+            "proj/project.json",
+            r#"{"title":"Proj","type":"video","file":"main.mp4"}"#,
+        );
+        s.put("proj/m.model3.json", "x");
+        s.put("proj/m.moc3", "x");
+
+        let cat = Catalog::scan(&[&s.0]);
+        assert!(cat.warnings.is_empty(), "{:?}", cat.warnings);
+        let mut titles: Vec<_> = cat.items.iter().map(|i| i.title.as_str()).collect();
+        titles.sort();
+        assert_eq!(titles, ["Hiyori", "Proj", "bare", "shown"]);
+
+        let dir = s.0.join("collection/sub/Hiyori");
+        let hiyori = cat.find("hiyori").unwrap();
+        assert_eq!(hiyori.kind, Kind::Live2d);
+        assert_eq!(hiyori.id, stable_id(&dir));
+        assert_eq!(hiyori.folder, dir);
+        assert_eq!(hiyori.entry, Some(dir.join("hiyori.model3.json")));
+        assert_eq!(hiyori.preview, Some(dir.join("Icon.PNG")));
+        assert!(hiyori.manifest.is_none());
+
+        assert_eq!(cat.find("bare").unwrap().preview, None);
+        assert_eq!(cat.find("proj").unwrap().kind, Kind::Video);
     }
 
     #[test]
