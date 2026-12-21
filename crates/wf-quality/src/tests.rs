@@ -90,6 +90,10 @@ fn video_decodes_at_monitor_size() {
     let m = mon(1920, 1080, 60);
     assert_eq!(
         QualityKnobs::for_monitor(Quality::High, 0, &m).video_max_height,
+        u32::MAX
+    );
+    assert_eq!(
+        QualityKnobs::for_monitor(Quality::Medium, 0, &m).video_max_height,
         1080
     );
     assert_eq!(

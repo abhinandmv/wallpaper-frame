@@ -199,7 +199,8 @@ impl QualityKnobs {
                 2,
                 0.5,
                 4096,
-                h.min(1080),
+                // never below the monitor: upscaling a smaller decode blurs the picture
+                h,
                 30,
             ),
             High => (
@@ -213,7 +214,8 @@ impl QualityKnobs {
                 4,
                 0.0,
                 8192,
-                h,
+                // native: the GPU scales the full frame once, as sharp as the source allows
+                u32::MAX,
                 60,
             ),
             Ultra => (
