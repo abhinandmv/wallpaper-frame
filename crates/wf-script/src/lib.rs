@@ -576,6 +576,11 @@ impl ScriptHost {
     fn guarded<T>(&self, f: impl for<'js> FnOnce(&rquickjs::Ctx<'js>) -> rquickjs::Result<T>) -> Result<T, String> {
         self.deadline.set(Some(Instant::now() + self.budget));
         let out = self.ctx.with(|ctx| {
+            // The host may be built on a loader thread and run on another: QuickJS measures
+            // stack depth from the thread it last saw, so re-anchor it here or every call
+            // fails as a stack overflow.
+            // SAFETY: the context (and so its runtime) is live and locked for this closure.
+            unsafe { rquickjs::qjs::JS_UpdateStackTop(rquickjs::qjs::JS_GetRuntime(ctx.as_raw().as_ptr())) };
             f(&ctx).map_err(|e| {
                 let caught = CaughtError::from_error(&ctx, e);
                 match &caught {

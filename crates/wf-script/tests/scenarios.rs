@@ -627,3 +627,20 @@ export function update() {
     h.update(&tick(9.9, 10.0));
     assert!((number_of(&h, id) - 9.9).abs() < 1e-6, "Date should advance 9.9 s of scene time, got {}", number_of(&h, id));
 }
+
+#[test]
+fn a_host_built_on_one_thread_runs_scripts_on_another() {
+    // the app builds scenes on a loader thread and runs them on its render thread
+    struct Moved(ScriptHost, ScriptId);
+    unsafe impl Send for Moved {}
+    let built = std::thread::spawn(|| {
+        let mut h = new_host();
+        let id = h.add_script("Clock", "text", "export function update() { return 'ran'; }", Value::Text("12:34".into()), None).unwrap();
+        Moved(h, id)
+    })
+    .join()
+    .unwrap();
+    let Moved(mut h, id) = built;
+    h.update(&tick(0.016, 0.016));
+    assert_eq!(string_of(&h, id), "ran");
+}
