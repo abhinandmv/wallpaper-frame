@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo-256.png" width="128" alt="wallpaper frame logo"></p>
+
 # wallpaper frame
 
 A lightweight wallpaper engine for Windows 10/11, written in Rust.
