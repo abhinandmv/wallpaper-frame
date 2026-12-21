@@ -7,10 +7,13 @@
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(windows)]
 mod os;
+
+/// While playing, a timeline event is sent at least this often.
+pub const TIMELINE_EVERY: Duration = Duration::from_secs(1);
 
 /// Album art larger than this is skipped.
 pub const MAX_ART_BYTES: u64 = 4 * 1024 * 1024;
@@ -113,7 +116,8 @@ pub struct Changes {
     /// Different track or metadata (title, artist, album, art source app...).
     pub track: bool,
     pub status: bool,
-    /// Seek, or duration changed, beyond `threshold`.
+    /// Seek, or duration changed, beyond `threshold`; the watcher also sets it every
+    /// [`TIMELINE_EVERY`] while playing.
     pub timeline: bool,
 }
 
@@ -143,7 +147,8 @@ pub fn diff(old: Option<&NowPlaying>, new: Option<&NowPlaying>, threshold: f64) 
     let predicted = new.reported_at.map_or(old.position, |t| old.position_at(t));
     Changes {
         session: false,
-        track: !old.same_track(new),
+        // art often arrives a poll after the title
+        track: !old.same_track(new) || old.art.is_some() != new.art.is_some(),
         status: old.status != new.status,
         timeline: duration_moved || (new.position - predicted).abs() > threshold,
     }
@@ -218,13 +223,22 @@ fn run(
     #[cfg(windows)]
     let mut source = os::Source::default();
     let mut prev: Option<NowPlaying> = None;
+    let mut last_timeline = Instant::now();
     loop {
         #[cfg(windows)]
         let now = source.read(prev.as_ref());
         #[cfg(not(windows))]
         let now: Option<NowPlaying> = None;
 
-        let changes = diff(prev.as_ref(), now.as_ref(), TIMELINE_JUMP_SECS);
+        let mut changes = diff(prev.as_ref(), now.as_ref(), TIMELINE_JUMP_SECS);
+        // Like Wallpaper Engine, report the position about once a second while playing:
+        // progress bars in scenes only move on timeline events.
+        if now.as_ref().is_some_and(|n| n.status == Playback::Playing) && last_timeline.elapsed() >= TIMELINE_EVERY {
+            changes.timeline = true;
+        }
+        if changes.timeline || changes.track || changes.session {
+            last_timeline = Instant::now();
+        }
         if let Ok(mut g) = latest.lock() {
             g.clone_from(&now);
         }
@@ -438,12 +452,19 @@ mod tests {
     }
 
     #[test]
-    fn diff_ignores_art_bytes() {
-        let with_art = NowPlaying {
-            art: Some(Arc::new(vec![1, 2, 3])),
+    fn diff_ignores_art_bytes_but_not_art_arriving() {
+        let art = |b: Vec<u8>| NowPlaying {
+            art: Some(Arc::new(b)),
             ..song()
         };
-        assert!(!diff(Some(&song()), Some(&with_art), 1.0).any());
+        assert!(!diff(Some(&art(vec![1])), Some(&art(vec![2])), 1.0).any());
+        assert_eq!(
+            diff(Some(&song()), Some(&art(vec![1])), 1.0),
+            Changes {
+                track: true,
+                ..Default::default()
+            }
+        );
     }
 
     // Real system, read-only: passes whether or not anything is playing.

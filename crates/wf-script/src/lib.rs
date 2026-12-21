@@ -266,7 +266,16 @@ pub enum MediaEvent {
     Status { enabled: bool },
     Playback(PlaybackState),
     Properties(MediaProperties),
-    Thumbnail { has_thumbnail: bool, primary: [f64; 3], secondary: [f64; 3], tertiary: [f64; 3], text: [f64; 3], high_contrast: [f64; 3] },
+    /// `image` is the encoded cover art (PNG/JPEG) the renderer shows as `$mediaThumbnail`; scripts get the rest.
+    Thumbnail {
+        has_thumbnail: bool,
+        primary: [f64; 3],
+        secondary: [f64; 3],
+        tertiary: [f64; 3],
+        text: [f64; 3],
+        high_contrast: [f64; 3],
+        image: Option<std::sync::Arc<Vec<u8>>>,
+    },
     Timeline { position: f64, duration: f64 },
 }
 
@@ -281,7 +290,7 @@ impl MediaEvent {
                 json!({ "title": p.title, "artist": p.artist, "subTitle": p.sub_title, "albumTitle": p.album_title,
                         "albumArtist": p.album_artist, "genre": p.genre, "contentType": p.content_type }),
             ),
-            MediaEvent::Thumbnail { has_thumbnail, primary, secondary, tertiary, text, high_contrast } => (
+            MediaEvent::Thumbnail { has_thumbnail, primary, secondary, tertiary, text, high_contrast, .. } => (
                 "mediaThumbnailChanged",
                 json!({ "hasThumbnail": has_thumbnail, "primaryColor": c(primary), "secondaryColor": c(secondary),
                         "tertiaryColor": c(tertiary), "textColor": c(text), "highContrastColor": c(high_contrast) }),

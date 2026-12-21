@@ -659,7 +659,8 @@ impl Worker {
                     g.set_values(&self.settings.property_values); // in case they changed meanwhile
                     if let Some(m) = &self.media {
                         let all = wf_media::Changes { session: true, ..Default::default() };
-                        g.queue_media(&live::media_events(m.latest().as_ref(), all));
+                        let latest = m.latest();
+                        g.queue_media(&live::media_events(latest.as_ref(), all), latest.as_ref().and_then(|n| n.art.as_ref()));
                     }
                     self.gfx.insert(path, g);
                     self.trim_at = Some(Instant::now() + TRIM_AFTER_LOAD);
@@ -743,7 +744,7 @@ impl Worker {
                     l.send_media(&events);
                 }
                 for g in self.gfx.values_mut() {
-                    g.queue_media(&events);
+                    g.queue_media(&events, ev.now.as_ref().and_then(|n| n.art.as_ref()));
                 }
             }
         }

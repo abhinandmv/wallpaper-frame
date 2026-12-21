@@ -264,17 +264,16 @@ pub fn media_events(now: Option<&wf_media::NowPlaying>, changes: wf_media::Chang
             genres: np.genres.join(", "),
             content_type: "music".into(),
         });
-        if let Some(art) = &np.art {
-            // shortcut: fixed colours instead of ones picked from the cover; pick real ones if a page needs them.
-            out.push(E::Thumbnail {
-                thumbnail: data_url(art),
-                primary_color: "#000000".into(),
-                secondary_color: "#333333".into(),
-                tertiary_color: "#666666".into(),
-                text_color: "#ffffff".into(),
-                high_contrast_color: "#ffffff".into(),
-            });
-        }
+        // Sent without art too (empty thumbnail), so the last track's cover doesn't linger.
+        // shortcut: fixed colours instead of ones picked from the cover (scenes pick their own); pick real ones if a page needs them.
+        out.push(E::Thumbnail {
+            thumbnail: np.art.as_ref().map(|a| data_url(a)).unwrap_or_default(),
+            primary_color: "#000000".into(),
+            secondary_color: "#333333".into(),
+            tertiary_color: "#666666".into(),
+            text_color: "#ffffff".into(),
+            high_contrast_color: "#ffffff".into(),
+        });
     }
     if all || changes.status {
         let state = match np.status {
@@ -425,6 +424,9 @@ mod tests {
         let paused = wf_media::NowPlaying { status: wf_media::Playback::Paused, ..np };
         let got = media_events(Some(&paused), Changes { status: true, ..Changes::default() });
         assert_eq!(got, [E::Playback { state: wf_web::Playback::Paused }]);
+        let no_art = wf_media::NowPlaying { art: None, ..song() };
+        let got = media_events(Some(&no_art), Changes { track: true, ..Changes::default() });
+        assert!(matches!(&got[1], E::Thumbnail { thumbnail, .. } if thumbnail.is_empty()), "a track without art clears the cover");
         let gone = media_events(None, Changes { session: true, ..Changes::default() });
         assert_eq!(gone, [E::Status { enabled: false }]);
     }

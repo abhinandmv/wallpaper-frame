@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
@@ -108,8 +109,8 @@ pub fn cursor_events(was_down: bool, down: bool, moved: bool) -> Vec<CursorKind>
     out
 }
 
-/// Now-playing events in the form scene scripts take.
-pub fn scene_media(e: &wf_web::MediaEvent) -> wf_render::MediaEvent {
+/// Now-playing events in the form scenes take; a thumbnail carries the cover `art` bytes.
+pub fn scene_media(e: &wf_web::MediaEvent, art: Option<&Arc<Vec<u8>>>) -> wf_render::MediaEvent {
     use wf_render::MediaEvent as S;
     use wf_web::MediaEvent as W;
     let rgb = |hex: &str| {
@@ -136,6 +137,7 @@ pub fn scene_media(e: &wf_web::MediaEvent) -> wf_render::MediaEvent {
             tertiary: rgb(tertiary_color),
             text: rgb(text_color),
             high_contrast: rgb(high_contrast_color),
+            image: art.filter(|_| !thumbnail.is_empty()).cloned(),
         },
         W::Playback { state } => S::Playback(match state {
             wf_web::Playback::Playing => wf_render::PlaybackState::Playing,
@@ -187,7 +189,7 @@ pub struct Gfx {
     view: View,
     /// Wants the system audio spectrum (scenes that say so in project.json).
     pub audio: bool,
-    /// Runs scripts, which may want now-playing.
+    /// Runs scripts or shows cover art, which want now-playing.
     pub scripts: bool,
     paused: bool,
     /// Time scale: 0.5 animates at half speed.
@@ -220,7 +222,7 @@ impl Gfx {
                 let folder = Path::new(path).parent().ok_or("not a file")?;
                 let options = LoadOptions { width: w.max(1), height: h.max(1), user_values: Some(scene_values(path, values)), quality, ..LoadOptions::default() };
                 let scene = SceneRenderer::load(device, folder, options).map_err(|e| e.to_string())?;
-                let scripts = scene.report().scripts_loaded > 0;
+                let scripts = scene.report().scripts_loaded > 0 || scene.report().media_textures > 0;
                 (View::Scene(Box::new(scene)), wants_audio(path), scripts)
             }
             None => return Err("not a scene or Live2D model".into()),
@@ -332,9 +334,10 @@ impl Gfx {
         self.sounds.iter().filter_map(|s| s.next_at).min()
     }
 
-    pub fn queue_media(&mut self, events: &[wf_web::MediaEvent]) {
+    /// Queues now-playing changes for the next frame; `art` is the current track's cover.
+    pub fn queue_media(&mut self, events: &[wf_web::MediaEvent], art: Option<&Arc<Vec<u8>>>) {
         if self.scripts {
-            self.media.extend(events.iter().map(scene_media));
+            self.media.extend(events.iter().map(|e| scene_media(e, art)));
         }
     }
 
@@ -499,12 +502,16 @@ mod tests {
             text_color: "#ffffff".into(),
             high_contrast_color: "#ffffff".into(),
         };
-        let wf_render::MediaEvent::Thumbnail { has_thumbnail, primary, text, .. } = scene_media(&thumb) else { panic!() };
-        assert!(has_thumbnail);
+        let art = Arc::new(vec![1, 2, 3]);
+        let wf_render::MediaEvent::Thumbnail { has_thumbnail, primary, text, image, .. } = scene_media(&thumb, Some(&art)) else { panic!() };
+        assert!(has_thumbnail && image == Some(art.clone()));
         assert_eq!((primary, text), ([1.0, 128.0 / 255.0, 0.0], [1.0; 3]));
-        assert_eq!(scene_media(&W::Timeline { position: 3.0, duration: 9.0 }), wf_render::MediaEvent::Timeline { position: 3.0, duration: 9.0 });
+        let W::Thumbnail { primary_color, secondary_color, tertiary_color, text_color, high_contrast_color, .. } = thumb else { unreachable!() };
+        let none = W::Thumbnail { thumbnail: String::new(), primary_color, secondary_color, tertiary_color, text_color, high_contrast_color };
+        assert!(matches!(scene_media(&none, Some(&art)), wf_render::MediaEvent::Thumbnail { has_thumbnail: false, image: None, .. }));
+        assert_eq!(scene_media(&W::Timeline { position: 3.0, duration: 9.0 }, None), wf_render::MediaEvent::Timeline { position: 3.0, duration: 9.0 });
         assert_eq!(
-            scene_media(&W::Playback { state: wf_web::Playback::Paused }),
+            scene_media(&W::Playback { state: wf_web::Playback::Paused }, None),
             wf_render::MediaEvent::Playback(wf_render::PlaybackState::Paused)
         );
     }

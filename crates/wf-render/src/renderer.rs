@@ -101,6 +101,8 @@ pub struct LoadReport {
     pub effect_passes: usize,
     pub programs_compiled: usize,
     pub scripts_loaded: usize,
+    /// Texture slots showing now-playing cover art (`$mediaThumbnail`, `$mediaPreviousThumbnail`).
+    pub media_textures: usize,
     /// Layers drawn with our plain textured shader because their own failed.
     pub fallback_materials: usize,
     /// Layers or effects left out, with why.
@@ -553,6 +555,8 @@ pub struct SceneRenderer {
     compose_modes: HashMap<i64, Option<Pass>>,
     /// Video textures, advanced with scene time.
     videos: Vec<crate::video::VideoPlayer>,
+    /// Now-playing cover art (current, previous), made when a material samples it.
+    media_art: Option<[Rc<GpuTexture>; 2]>,
     /// Each effect layer's latest result, by node id.
     composites: HashMap<i64, Tex>,
     /// Node ids whose composite some pass reads (`_rt_imageLayerComposite_<id>_*`): rendered every
@@ -606,6 +610,24 @@ fn script_value(kind: PropKind, v: &Json) -> wf_script::Value {
         PropKind::Text => V::Text(wf_scene::text(v).unwrap_or_default()),
         _ => V::Number(f64::from(wf_scene::number(v).unwrap_or(1.0))),
     }
+}
+
+/// Size of the `$mediaThumbnail` textures; cover art is resampled to it.
+const ART_SIZE: u32 = 512;
+
+/// Cover colours for media scripts: primary, secondary, tertiary, text, high contrast.
+// shortcut: the average colour and darker shades, not a real palette; extract dominant colours if scenes need them.
+fn art_colours(a: &Rgba) -> [[f64; 3]; 5] {
+    let mut sum = [0f64; 3];
+    for p in a.pixels.as_chunks::<4>().0 {
+        for (s, &c) in sum.iter_mut().zip(p) {
+            *s += f64::from(c);
+        }
+    }
+    let n = (a.pixels.len() / 4).max(1) as f64 * 255.0;
+    let avg = sum.map(|s| s / n);
+    let text = if 0.2126 * avg[0] + 0.7152 * avg[1] + 0.0722 * avg[2] < 0.5 { [1.0; 3] } else { [0.0; 3] };
+    [avg, avg.map(|c| c * 0.6), avg.map(|c| c * 0.3), text, text]
 }
 
 fn local_daytime() -> f32 {
@@ -672,6 +694,7 @@ impl SceneRenderer {
             composite_sources: Vec::new(),
             transparent: GpuTexture::from_rgba(device, 1, 1, &[0; 4])?,
             videos: Vec::new(),
+            media_art: None,
             blit: None,
             bloom: None,
             canvas: None,
@@ -875,6 +898,66 @@ impl SceneRenderer {
         self.texture(prefixes, name).map(TexRef::Asset)
     }
 
+    /// The cover-art texture an engine texture name stands for; transparent until a track has art.
+    fn media_art(&mut self, name: &str) -> Result<Option<Rc<GpuTexture>>, RenderError> {
+        let i = match name {
+            "$mediaThumbnail" => 0,
+            "$mediaPreviousThumbnail" => 1,
+            _ => return Ok(None),
+        };
+        if self.media_art.is_none() {
+            let clear = vec![0u8; (ART_SIZE * ART_SIZE * 4) as usize];
+            let make = || -> Result<Rc<GpuTexture>, RenderError> {
+                let mut t = GpuTexture::from_rgba(&self.device, ART_SIZE, ART_SIZE, &clear)?;
+                t.clamp = true;
+                Ok(Rc::new(t))
+            };
+            self.media_art = Some([make()?, make()?]);
+        }
+        self.report.media_textures += 1;
+        Ok(self.media_art.as_ref().map(|a| a[i].clone()))
+    }
+
+    /// Puts a thumbnail event's cover art into the media textures (the old one becomes the
+    /// previous) and gives scripts colours taken from it. A closed session clears the art.
+    fn show_media(&mut self, m: &MediaEvent) -> MediaEvent {
+        let mut m = m.clone();
+        let image = match &m {
+            MediaEvent::Thumbnail { image, .. } => image.clone(),
+            MediaEvent::Status { enabled: false } => None,
+            _ => return m,
+        };
+        let art = image.and_then(|b| match crate::image::decode_sized(&b, Some((ART_SIZE, ART_SIZE))) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                self.report.warnings.push(format!("cover art: {e}"));
+                None
+            }
+        });
+        if let MediaEvent::Thumbnail { has_thumbnail, primary, secondary, tertiary, text, high_contrast, .. } = &mut m {
+            *has_thumbnail = art.is_some();
+            if let Some(a) = &art {
+                [*primary, *secondary, *tertiary, *text, *high_contrast] = art_colours(a);
+            }
+        }
+        if let Some([now, prev]) = &self.media_art {
+            let clear;
+            let pixels = match &art {
+                Some(a) => &a.pixels,
+                None => {
+                    clear = vec![0u8; (ART_SIZE * ART_SIZE * 4) as usize];
+                    &clear
+                }
+            };
+            // SAFETY: both textures are ART_SIZE² RGBA8 with one mip; `pixels` holds that many bytes.
+            unsafe {
+                self.ctx.CopyResource(&prev.pages[0].texture, &now.pages[0].texture);
+                self.ctx.UpdateSubresource(&now.pages[0].texture, 0, None, pixels.as_ptr().cast(), ART_SIZE * 4, 0);
+            }
+        }
+        m
+    }
+
     fn material(&self, prefixes: &[String], path: &str) -> Result<(String, Material), RenderError> {
         let (full, text) = self.assets.read_text(prefixes, path).ok_or_else(|| RenderError::Asset(format!("material {path} not found")))?;
         let m = Material::parse(&text).map_err(|e| RenderError::Asset(format!("{full}: {e}")))?;
@@ -901,6 +984,14 @@ impl SceneRenderer {
         for (slot, n) in names.iter().enumerate().take(crate::draw::MAX_SLOTS) {
             if let Some(n) = n {
                 textures[slot] = self.tex_ref(prefixes, n);
+            }
+        }
+        // engine textures (`$mediaThumbnail`, ...) replace the material's placeholder
+        for list in std::iter::once(&mp.user_textures).chain(inst.map(|i| &i.user_textures)) {
+            for (slot, u) in list.iter().enumerate().take(crate::draw::MAX_SLOTS) {
+                if let Some(t) = u.as_ref().map(|u| self.media_art(&u.name)).transpose()?.flatten() {
+                    textures[slot] = Some(TexRef::Asset(t));
+                }
             }
         }
         let mut combos: BTreeMap<String, i64> = mp.combos.clone();
@@ -1679,7 +1770,8 @@ impl SceneRenderer {
             self.audio = *a;
             self.audio_fed = true;
         }
-        self.run_scripts(dt, inputs);
+        let media: Vec<MediaEvent> = inputs.media.iter().map(|m| self.show_media(m)).collect();
+        self.run_scripts(dt, &FrameInputs { media: &media, ..*inputs });
         self.evaluate();
         self.step_particles(dt);
         for (i, v) in self.videos.iter_mut().enumerate() {

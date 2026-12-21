@@ -36,7 +36,8 @@ impl Source {
             .ok();
         let mut now = snapshot(&session, props.as_ref())?;
         now.art = match prev {
-            Some(p) if p.same_track(&now) => p.art.clone(),
+            // players often publish the cover a moment after the title: keep asking until it's there
+            Some(p) if p.same_track(&now) && p.art.is_some() => p.art.clone(),
             _ => props
                 .and_then(|p| p.Thumbnail().ok())
                 .and_then(|t| read_art(&t))
