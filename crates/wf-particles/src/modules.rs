@@ -42,9 +42,9 @@ pub struct AudioResponse {
     pub channel: u8,
     /// Inclusive band range, 0..AUDIO_BANDS.
     pub bands: [usize; 2],
-    /// Level is raised to this power before mapping (sharper peaks above 1).
+    /// The thresholded level is raised to this power (sharper peaks above 1).
     pub exponent: f32,
-    /// Gain at silence and at full level.
+    /// Input thresholds: levels at or below the first give 0, at or above the second 1.
     pub bounds: [f32; 2],
 }
 
@@ -58,8 +58,11 @@ impl AudioResponse {
             _ => 0.5 * (left[i] + right[i]),
         };
         let level = (a..=b).map(band).sum::<f32>() / (b - a + 1) as f32;
-        let level = level.clamp(0.0, 1.0).powf(self.exponent.max(1e-3));
-        self.bounds[0] + (self.bounds[1] - self.bounds[0]) * level
+        // bounds are input thresholds, as in the engine's audio shaders: a "0.9 1" emitter
+        // only fires on peaks
+        let [lo, hi] = self.bounds;
+        let t = if hi > lo { ((level - lo) / (hi - lo)).clamp(0.0, 1.0) } else { f32::from(u8::from(level >= lo)) };
+        (t * t * (3.0 - 2.0 * t)).powf(self.exponent.max(1e-3))
     }
 }
 

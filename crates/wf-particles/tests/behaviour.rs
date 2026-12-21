@@ -602,7 +602,7 @@ fn steady_state_does_not_allocate_with_ten_thousand_particles() {
     );
 }
 
-/// An emitter that follows the bass band of the stereo mix: 2 particles/s at silence, 20 at full.
+/// An emitter that follows the bass band of the stereo mix: nothing below 10% level, 20/s at full.
 fn audio_emitter(extra: &str) -> Simulation {
     sim(&format!(
         r#"{{ "maxcount": 1000,
@@ -615,10 +615,10 @@ fn audio_emitter(extra: &str) -> Simulation {
 
 #[test]
 fn audio_reactive_emitters_follow_the_spectrum() {
-    // never fed audio: silence, the lower bound
+    // never fed audio: silence, below the threshold
     let mut plain = audio_emitter("");
     run(&mut plain, 1.0);
-    assert!((1..=3).contains(&plain.live()), "{}", plain.live());
+    assert_eq!(plain.live(), 0);
 
     let quiet = [0.0f32; 64];
     let mut loud = [0.0f32; 64];
@@ -626,11 +626,11 @@ fn audio_reactive_emitters_follow_the_spectrum() {
     let mut silent = audio_emitter("");
     silent.set_audio(&quiet, &quiet);
     run(&mut silent, 1.0);
-    assert!((1..=3).contains(&silent.live()), "lower bound at silence: {}", silent.live());
+    assert_eq!(silent.live(), 0, "silence is below the threshold");
     let mut bass = audio_emitter("");
     bass.set_audio(&loud, &loud);
     run(&mut bass, 1.0);
-    assert!((19..=21).contains(&bass.live()), "upper bound at full level: {}", bass.live());
+    assert!((19..=21).contains(&bass.live()), "full rate at full level: {}", bass.live());
 
     // treble does not count for a bass-band emitter; the right-only mode ignores the left side
     let mut treble = [0.0f32; 64];
@@ -662,8 +662,9 @@ fn audio_scales_turbulent_speed_and_vortex_strength() {
         let v = s.instances()[0].velocity;
         (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
     };
-    assert!((speed(None) - 50.0).abs() < 0.5, "silence without audio");
-    assert!((speed(Some(0.0)) - 50.0).abs() < 0.5, "{}", speed(Some(0.0)));
+    assert!(speed(None) < 0.5, "silence without audio");
+    assert!(speed(Some(0.4)) < 0.5, "below the 0.5 threshold: {}", speed(Some(0.4)));
+    assert!((speed(Some(0.75)) - 50.0).abs() < 0.5, "halfway through the bounds: {}", speed(Some(0.75)));
     assert!((speed(Some(1.0)) - 100.0).abs() < 0.5);
 
     let swirl = |level: f32| {
