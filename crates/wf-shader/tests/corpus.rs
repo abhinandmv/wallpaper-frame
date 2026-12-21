@@ -3,9 +3,10 @@
 
 use std::path::{Path, PathBuf};
 use wf_shader::{ShaderCache, TranslateOptions, compile, translate};
+#[path = "../../../tests-common/steam.rs"]
+mod steam;
+use steam::{WE_ROOT, WORKSHOP};
 
-const WE_ROOT: &str = r"B:\Games\Steam\steamapps\common\wallpaper_engine";
-const WORKSHOP: &str = r"B:\Games\Steam\steamapps\workshop\content\431960";
 
 struct Pair {
     label: String,
@@ -54,7 +55,7 @@ fn read_pkg(path: &Path) -> Option<Vec<(String, Vec<u8>)>> {
 }
 
 fn workshop_pairs(stock_shaders: &Path, scratch: &Path, out: &mut Vec<Pair>) {
-    let Ok(rd) = std::fs::read_dir(WORKSHOP) else { return };
+    let Ok(rd) = std::fs::read_dir(WORKSHOP.as_str()) else { return };
     for item in rd.flatten() {
         let Ok(files) = std::fs::read_dir(item.path()) else { continue };
         for pkg in files.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "pkg")) {
@@ -110,7 +111,7 @@ fn run(name: &str, pairs: &[Pair], shader_version: i64) -> (usize, usize) {
 
 #[test]
 fn compiles_stock_and_workshop_shaders() {
-    let shaders = Path::new(WE_ROOT).join("assets").join("shaders");
+    let shaders = Path::new(WE_ROOT.as_str()).join("assets").join("shaders");
     if !shaders.is_dir() {
         println!("Wallpaper Engine not installed; skipping corpus test");
         return;
@@ -119,7 +120,7 @@ fn compiles_stock_and_workshop_shaders() {
     pairs_in(&shaders, false, &[], &mut stock);
     pairs_in(&shaders.join("editor"), false, std::slice::from_ref(&shaders), &mut stock);
     let mut effects = Vec::new();
-    pairs_in(&Path::new(WE_ROOT).join("assets").join("effects"), true, std::slice::from_ref(&shaders), &mut effects);
+    pairs_in(&Path::new(WE_ROOT.as_str()).join("assets").join("effects"), true, std::slice::from_ref(&shaders), &mut effects);
     let scratch = std::env::temp_dir().join(format!("wf-shader-corpus-{}", std::process::id()));
     let mut workshop = Vec::new();
     workshop_pairs(&shaders, &scratch, &mut workshop);
@@ -140,7 +141,7 @@ fn compiles_stock_and_workshop_shaders() {
 
 #[test]
 fn stock_shaders_cache_round_trip() {
-    let shaders = Path::new(WE_ROOT).join("assets").join("shaders");
+    let shaders = Path::new(WE_ROOT.as_str()).join("assets").join("shaders");
     let Ok(vert) = std::fs::read_to_string(shaders.join("genericimage2.vert")) else { return };
     let frag = std::fs::read_to_string(shaders.join("genericimage2.frag")).unwrap();
     let dir = std::env::temp_dir().join(format!("wf-shader-corpus-cache-{}", std::process::id()));
@@ -154,13 +155,13 @@ fn stock_shaders_cache_round_trip() {
 /// Flips every combo (and texture combo) of each stock/effect shader one at a time.
 #[test]
 fn compiles_stock_shaders_with_each_combo_flipped() {
-    let shaders = Path::new(WE_ROOT).join("assets").join("shaders");
+    let shaders = Path::new(WE_ROOT.as_str()).join("assets").join("shaders");
     if !shaders.is_dir() {
         return;
     }
     let mut pairs = Vec::new();
     pairs_in(&shaders, false, &[], &mut pairs);
-    pairs_in(&Path::new(WE_ROOT).join("assets").join("effects"), true, std::slice::from_ref(&shaders), &mut pairs);
+    pairs_in(&Path::new(WE_ROOT.as_str()).join("assets").join("effects"), true, std::slice::from_ref(&shaders), &mut pairs);
     let (mut ok, mut total) = (0, 0);
     for p in &pairs {
         let vert = String::from_utf8_lossy(&std::fs::read(&p.vert).unwrap()).into_owned();

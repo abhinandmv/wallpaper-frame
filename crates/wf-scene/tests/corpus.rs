@@ -32,12 +32,7 @@ fn read_pkg(bytes: &[u8]) -> Option<Vec<(String, &[u8])>> {
 }
 
 fn workshop_dirs() -> Vec<PathBuf> {
-    let mut dirs = wf_library::installed_workshop_dirs();
-    let fallback = PathBuf::from(r"B:\Games\Steam\steamapps\workshop\content\431960");
-    if dirs.is_empty() && fallback.is_dir() {
-        dirs.push(fallback);
-    }
-    dirs
+    wf_library::installed_workshop_dirs()
 }
 
 #[derive(Default, Debug)]

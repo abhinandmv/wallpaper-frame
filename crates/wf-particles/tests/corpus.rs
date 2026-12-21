@@ -6,9 +6,10 @@ use std::path::Path;
 use wf_particles::{Simulation, neutral_tuning};
 use wf_pkg::Archive;
 use wf_scene::ParticleSystem;
+#[path = "../../../tests-common/steam.rs"]
+mod steam;
+use steam::{ASSETS, WORKSHOP};
 
-const WORKSHOP: &str = r"B:\Games\Steam\steamapps\workshop\content\431960";
-const STOCK: &str = r"B:\Games\Steam\steamapps\common\wallpaper_engine\assets";
 
 fn all_finite(s: &Simulation) -> bool {
     s.instances().iter().all(|i| {
@@ -39,13 +40,13 @@ fn parse(bytes: &[u8]) -> Option<ParticleSystem> {
 
 #[test]
 fn every_local_particle_preset_simulates_cleanly() {
-    if !Path::new(WORKSHOP).is_dir() {
+    if !Path::new(WORKSHOP.as_str()).is_dir() {
         println!("no local wallpapers, skipped");
         return;
     }
     let mut archives: Vec<Archive> = Vec::new();
     let mut sources: Vec<(String, Option<usize>, Vec<u8>)> = Vec::new();
-    for dir in std::fs::read_dir(WORKSHOP).unwrap().flatten() {
+    for dir in std::fs::read_dir(WORKSHOP.as_str()).unwrap().flatten() {
         let Ok(archive) = Archive::open(dir.path().join("scene.pkg")) else {
             continue;
         };
@@ -64,7 +65,7 @@ fn every_local_particle_preset_simulates_cleanly() {
         }
         archives.push(archive);
     }
-    if let Ok(stock) = std::fs::read_dir(Path::new(STOCK).join("particles")) {
+    if let Ok(stock) = std::fs::read_dir(Path::new(ASSETS.as_str()).join("particles")) {
         for f in stock.flatten() {
             if let Ok(bytes) = std::fs::read(f.path()) {
                 sources.push((
@@ -92,7 +93,7 @@ fn every_local_particle_preset_simulates_cleanly() {
             archive
                 .and_then(|a| archives[a].get(path))
                 .map(<[u8]>::to_vec)
-                .or_else(|| std::fs::read(Path::new(STOCK).join(path)).ok())
+                .or_else(|| std::fs::read(Path::new(ASSETS.as_str()).join(path)).ok())
                 .and_then(|b| parse(&b))
         };
         let mut sim = Simulation::new(&system, &neutral_tuning(), 1, 1.0, &mut load);

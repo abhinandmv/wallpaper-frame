@@ -7,11 +7,7 @@ use std::time::Instant;
 use wf_render::{FrameInputs, LoadOptions, SceneRenderer};
 
 fn scene_folders() -> Vec<PathBuf> {
-    let mut roots = wf_library::installed_workshop_dirs();
-    let fixed = PathBuf::from(r"B:\Games\Steam\steamapps\workshop\content\431960");
-    if fixed.is_dir() && !roots.contains(&fixed) {
-        roots.push(fixed);
-    }
+    let roots = wf_library::installed_workshop_dirs();
     let mut out = Vec::new();
     for root in roots {
         let Ok(rd) = std::fs::read_dir(&root) else { continue };

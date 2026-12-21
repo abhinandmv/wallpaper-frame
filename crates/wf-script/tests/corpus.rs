@@ -5,8 +5,10 @@ use std::path::Path;
 
 use serde_json::Value as Json;
 use wf_script::*;
+#[path = "../../../tests-common/steam.rs"]
+mod steam;
+use steam::WORKSHOP;
 
-const WORKSHOP: &str = r"B:\Games\Steam\steamapps\workshop\content\431960";
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
@@ -91,8 +93,8 @@ fn culprit(err: &str, src: &str) -> String {
 
 #[test]
 fn local_workshop_scripts_compile_and_run() {
-    let Ok(dirs) = std::fs::read_dir(WORKSHOP) else {
-        eprintln!("corpus: {WORKSHOP} not found, skipping");
+    let Ok(dirs) = std::fs::read_dir(WORKSHOP.as_str()) else {
+        eprintln!("corpus: {} not found, skipping", WORKSHOP.as_str());
         return;
     };
     let (mut wallpapers, mut total, mut loaded, mut ran_clean) = (0, 0, 0, 0);

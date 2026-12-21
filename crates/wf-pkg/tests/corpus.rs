@@ -7,6 +7,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
 use wf_pkg::{AssetError, Archive, Model, Texture};
+#[path = "../../../tests-common/steam.rs"]
+mod steam;
 
 #[derive(Default)]
 struct Tally {
@@ -80,8 +82,8 @@ fn ext(name: &str) -> String {
 
 #[test]
 fn local_wallpaper_engine_content_parses() {
-    let workshop = dir("WF_WORKSHOP_DIR", r"B:\Games\Steam\steamapps\workshop\content\431960");
-    let assets = dir("WF_WE_ASSETS", r"B:\Games\Steam\steamapps\common\wallpaper_engine\assets");
+    let workshop = dir("WF_WORKSHOP_DIR", &steam::WORKSHOP);
+    let assets = dir("WF_WE_ASSETS", &steam::ASSETS);
     if workshop.is_none() && assets.is_none() {
         println!("NOTE: no Wallpaper Engine install found; corpus test skipped");
         return;

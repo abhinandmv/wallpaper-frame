@@ -2,15 +2,17 @@
 //! (read-only; skipped when the folder is missing).
 
 use wf_puppet::{Layer, Pose, Rig, Vec3, apply_morphs, bind_positions, skin_positions};
+#[path = "../../../tests-common/steam.rs"]
+mod steam;
+use steam::WORKSHOP;
 
-const WORKSHOP: &str = r"B:\Games\Steam\steamapps\workshop\content\431960";
 /// Wallpaper units are pixels; nothing sane gets near this.
 const BOUND: f32 = 1.0e6;
 
 #[test]
 fn every_local_model_clip_evaluates_finite_for_five_seconds() {
-    let Ok(dirs) = std::fs::read_dir(WORKSHOP) else {
-        eprintln!("corpus: {WORKSHOP} not found, skipping");
+    let Ok(dirs) = std::fs::read_dir(WORKSHOP.as_str()) else {
+        eprintln!("corpus: {} not found, skipping", WORKSHOP.as_str());
         return;
     };
     let (mut models, mut skinned, mut clips, mut frames, mut verts) = (0, 0, 0, 0usize, 0usize);

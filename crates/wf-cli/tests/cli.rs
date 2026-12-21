@@ -3,10 +3,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+#[path = "../../../tests-common/steam.rs"]
+mod steam;
+use steam::{ASSETS, WORKSHOP};
 
 const BIN: &str = env!("CARGO_BIN_EXE_wallpaper-frame-cli");
-const WORKSHOP: &str = r"B:\Games\Steam\steamapps\workshop\content\431960";
-const ASSETS: &str = r"B:\Games\Steam\steamapps\common\wallpaper_engine\assets";
 
 /// A unique temp folder, removed on drop.
 struct Tmp(PathBuf);
@@ -275,7 +276,7 @@ fn shader_check_on_synthetic_pairs() {
 // ---------------------------------------------------------------- local install (read-only)
 
 fn local_scene() -> Option<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(WORKSHOP).ok()?.flatten().map(|e| e.path()).collect();
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(WORKSHOP.as_str()).ok()?.flatten().map(|e| e.path()).collect();
     dirs.sort();
     dirs.into_iter().find(|d| d.join("scene.pkg").is_file() && wf_library::Manifest::load(d).is_ok_and(|m| m.kind == wf_library::Kind::Scene))
 }
@@ -286,7 +287,7 @@ fn local_list_pkg_and_scene_info() {
         eprintln!("no local workshop scenes; skipping");
         return;
     };
-    let listed = ok(&["list", "--roots", WORKSHOP]);
+    let listed = ok(&["list", "--roots", WORKSHOP.as_str()]);
     assert!(listed.lines().count() > 0);
     let pkg = ok(&["pkg", "list", s(&scene.join("scene.pkg"))]);
     assert!(pkg.contains("scene.json"), "{pkg}");
@@ -300,7 +301,7 @@ fn local_render_to_png() {
         eprintln!("no local workshop scenes; skipping");
         return;
     };
-    if !Path::new(ASSETS).is_dir() {
+    if !Path::new(ASSETS.as_str()).is_dir() {
         eprintln!("no stock assets; skipping");
         return;
     }

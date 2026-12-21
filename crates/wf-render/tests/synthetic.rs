@@ -811,11 +811,8 @@ fn video_scene_with(mp4: &[u8], script: Option<&str>, software: bool) -> SceneRe
 fn video_textures_play_loop_and_pause_with_the_scene() {
     let clip = teal_amber_clip();
     eprintln!("test clip encoded here: {}", clip.is_some());
-    let Some(mp4) = clip.or_else(|| {
-        // no H.264 encoder here: fall back to a local workshop video, read-only
-        std::fs::read(r"B:\Games\Steam\steamapps\workshop\content\431960\3720719051\Mijn video.mp4").ok()
-    }) else {
-        eprintln!("no H.264 encoder and no fallback video; skipping");
+    let Some(mp4) = clip else {
+        eprintln!("no H.264 encoder here; skipping");
         return;
     };
     let ours = is_teal(at(&video_scene(&mp4, None).capture().unwrap(), 10, 10));
