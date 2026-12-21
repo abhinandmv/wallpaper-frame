@@ -87,6 +87,10 @@ pub struct LoadReport {
     pub text_layers: usize,
     pub particle_systems: usize,
     pub models: usize,
+    /// Textures playing video.
+    pub videos: usize,
+    /// Puppets and models animated by the built-in skeleton player.
+    pub skinned: usize,
     pub sounds: usize,
     pub lights: usize,
     pub effects_loaded: usize,
@@ -153,7 +157,56 @@ struct NodeState {
     frame_override: Option<usize>,
     effects_visible: BTreeMap<String, bool>,
     scripted: Vec<(PropKind, wf_script::Value)>,
-    layer_override: Option<LayerState>,
+    /// Fields scripts changed through `thisLayer` (others keep following keyframes).
+    layer_override: ScriptLayer,
+    /// The layer as scripts last saw it, to tell which fields a drain changed.
+    script_seen: Option<LayerState>,
+}
+
+/// Layer fields a script has taken over.
+#[derive(Default)]
+struct ScriptLayer {
+    origin: Option<[f32; 3]>,
+    scale: Option<[f32; 3]>,
+    angles: Option<[f32; 3]>,
+    visible: Option<bool>,
+    alpha: Option<f32>,
+    color: Option<[f32; 3]>,
+    text: Option<String>,
+    frame: Option<usize>,
+    effects: BTreeMap<String, bool>,
+}
+
+impl ScriptLayer {
+    /// Records the fields that differ between what scripts saw before and now.
+    fn merge(&mut self, before: &LayerState, now: &LayerState) {
+        let f = |a: [f64; 3]| a.map(|x| x as f32);
+        if now.origin != before.origin {
+            self.origin = Some(f(now.origin));
+        }
+        if now.scale != before.scale {
+            self.scale = Some(f(now.scale));
+        }
+        if now.angles != before.angles {
+            self.angles = Some(f(now.angles));
+        }
+        if now.visible != before.visible {
+            self.visible = Some(now.visible);
+        }
+        if now.alpha != before.alpha {
+            self.alpha = Some(now.alpha as f32);
+        }
+        if now.color != before.color {
+            self.color = Some(f(now.color));
+        }
+        if now.text != before.text {
+            self.text = Some(now.text.clone());
+        }
+        if now.texture_frame != before.texture_frame && now.texture_frame_count > 0 {
+            self.frame = Some(now.texture_frame as usize);
+        }
+        self.effects.extend(now.effects.iter().map(|(k, v)| (k.clone(), *v)));
+    }
 }
 
 enum StepRun {
@@ -168,12 +221,150 @@ struct EffectRun {
     targets: Vec<RenderTarget>,
 }
 
+/// One particle system of a node's tree (the root, then children depth-first).
+struct ParticleRun {
+    pass: Pass,
+    /// Draws strips (ropes and rope trails) instead of instanced quads.
+    strips: bool,
+    /// Sprite-sheet grid (columns, rows).
+    sheet: [f32; 2],
+    /// Screen-space bend strength for refracting particles (0 = normal sprites).
+    refract: f32,
+    /// `g_WfTexFormat`: (two-channel, one-channel) texture flags.
+    tex_format: [f32; 2],
+    instances: Vec<ParticleInstance>,
+    buffer: Option<(ID3D11Buffer, usize)>,
+    strip_verts: Vec<Vertex>,
+    strip_indices: Vec<u16>,
+    /// Dynamic strip mesh with its vertex and index capacity.
+    strip_mesh: Option<(Mesh, usize, usize)>,
+}
+
 struct ParticleState {
     preset: String,
     definition: Json,
-    instances: Vec<ParticleInstance>,
-    buffer: Option<(ID3D11Buffer, usize)>,
-    sheet: [f32; 2],
+    /// The built-in simulation (an app-installed simulator replaces it).
+    sim: Option<wf_particles::Simulation>,
+    runs: Vec<ParticleRun>,
+}
+
+/// Materials of a simulation tree, depth-first.
+fn sim_materials(sim: &wf_particles::Simulation, out: &mut Vec<Option<String>>) {
+    out.push(sim.material().map(str::to_owned));
+    for c in sim.children() {
+        sim_materials(&c.sim, out);
+    }
+}
+
+fn set_sim_frames(sim: &mut wf_particles::Simulation, frames: &[u32], at: &mut usize) {
+    if let Some(&f) = frames.get(*at) {
+        sim.set_sprite_frames(f);
+    }
+    *at += 1;
+    for c in sim.children_mut() {
+        set_sim_frames(&mut c.sim, frames, at);
+    }
+}
+
+fn xform(m: &Mat4, p: [f32; 3], w: f32) -> [f32; 3] {
+    let v = m.transform([p[0], p[1], p[2], w]);
+    [v[0], v[1], v[2]]
+}
+
+/// Appends a camera-facing strip through `points` (position, width, colour).
+fn push_strip(verts: &mut Vec<Vertex>, indices: &mut Vec<u16>, points: &[([f32; 3], f32, [f32; 4])], eye: Option<[f32; 3]>) {
+    let n = points.len();
+    if n < 2 || verts.len() + 2 * n > u16::MAX as usize {
+        return;
+    }
+    let base = verts.len() as u16;
+    for (i, (p, w, c)) in points.iter().enumerate() {
+        let (a, b) = (points[i.saturating_sub(1)].0, points[(i + 1).min(n - 1)].0);
+        let dir = crate::math::sub(b, a);
+        let side = match eye {
+            Some(e) => crate::math::normalize(crate::math::cross(dir, crate::math::sub(*p, e))),
+            None => crate::math::normalize([-dir[1], dir[0], 0.0]),
+        };
+        let side = if side == [0.0; 3] { [0.0, 1.0, 0.0] } else { side };
+        let u = i as f32 / (n - 1) as f32;
+        for (k, sign) in [(0.0, 0.5), (1.0, -0.5)] {
+            let off = w * sign;
+            verts.push(Vertex {
+                position: [p[0] + side[0] * off, p[1] + side[1] * off, p[2] + side[2] * off],
+                uv: [u, k],
+                tangent: *c,
+                ..Default::default()
+            });
+        }
+    }
+    for i in 0..(n as u16 - 1) {
+        let q = base + 2 * i;
+        indices.extend([q, q + 1, q + 2, q + 1, q + 3, q + 2]);
+    }
+}
+
+/// Converts one simulation's output to scene space for drawing.
+fn fill_run(sim: &wf_particles::Simulation, run: &mut ParticleRun, world: &Mat4, scale: f32, eye: Option<[f32; 3]>) {
+    use wf_particles::Renderer as R;
+    run.instances.clear();
+    run.strip_verts.clear();
+    run.strip_indices.clear();
+    let inst = sim.instances();
+    match sim.renderer() {
+        R::Rope { .. } => {
+            let pts: Vec<_> = inst.iter().map(|p| (xform(world, p.position, 1.0), p.size * scale, p.color)).collect();
+            push_strip(&mut run.strip_verts, &mut run.strip_indices, &pts, eye);
+        }
+        R::RopeTrail { .. } => {
+            let stride = sim.trail_stride();
+            let trail = sim.trail_points();
+            for (k, p) in inst.iter().enumerate() {
+                let Some(points) = trail.get(k * stride..(k + 1) * stride) else { break };
+                let last = points.len().max(2) as f32 - 1.0;
+                let pts: Vec<_> = points
+                    .iter()
+                    .enumerate()
+                    .map(|(j, q)| {
+                        let fade = 1.0 - j as f32 / last;
+                        (xform(world, *q, 1.0), p.size * scale, [p.color[0], p.color[1], p.color[2], p.color[3] * fade])
+                    })
+                    .collect();
+                push_strip(&mut run.strip_verts, &mut run.strip_indices, &pts, eye);
+            }
+        }
+        r => {
+            let trail = match r {
+                R::SpriteTrail { length, min_length, max_length } => Some((*length, *min_length, *max_length)),
+                _ => None,
+            };
+            run.instances.extend(inst.iter().map(|p| {
+                let stretch = trail.map_or([0.0; 2], |(len, lo, hi)| {
+                    let v = xform(world, p.velocity, 0.0);
+                    let speed = crate::math::dot(v, v).sqrt();
+                    let l = (speed * len).clamp(lo.min(hi), hi.max(lo)) * scale;
+                    if speed > 1e-6 { [v[1].atan2(v[0]), l.max(p.size * scale)] } else { [0.0; 2] }
+                });
+                ParticleInstance {
+                    position: xform(world, p.position, 1.0),
+                    size: p.size * scale,
+                    rotation: p.rotation[2],
+                    frame: p.frame,
+                    stretch,
+                    color: p.color,
+                }
+            }));
+        }
+    }
+}
+
+fn fill_runs(sim: &wf_particles::Simulation, runs: &mut [ParticleRun], at: &mut usize, world: &Mat4, scale: f32, eye: Option<[f32; 3]>) {
+    if let Some(run) = runs.get_mut(*at) {
+        fill_run(sim, run, world, scale, eye);
+    }
+    *at += 1;
+    for c in sim.children() {
+        fill_runs(&c.sim, runs, at, world, scale, eye);
+    }
 }
 
 enum Content {
@@ -184,8 +375,52 @@ enum Content {
     Model { parts: Vec<(Mesh, Pass)>, model: Rc<wf_pkg::Model> },
 }
 
+/// Built-in skeletal animation for a puppet or model.
+struct Skin {
+    rig: wf_puppet::Rig,
+    pose: wf_puppet::Pose,
+    layers: Vec<wf_puppet::Layer>,
+    /// Any clip animates bone opacity.
+    alpha: bool,
+}
+
+impl Skin {
+    /// A skin when the model has bones and at least one skinned mesh.
+    fn new(model: &wf_pkg::Model, layers: &[wf_scene::PuppetLayer]) -> Option<Skin> {
+        let rig = wf_puppet::Rig::new(model);
+        if rig.bone_count() == 0 || !model.meshes.iter().any(wf_pkg::mdl::Mesh::is_skinned) {
+            return None;
+        }
+        let pose = wf_puppet::Pose::new(&rig);
+        let alpha = model.clips.iter().any(|c| !c.bone_alpha.is_empty());
+        Some(Skin { rig, pose, layers: layers.iter().map(wf_puppet::Layer::from).collect(), alpha })
+    }
+
+    /// Shader combos a skinned draw needs.
+    fn combos(&self) -> Vec<(String, i64)> {
+        let mut c = vec![("SKINNING".to_owned(), 1), ("BONECOUNT".to_owned(), self.rig.bone_count().max(1) as i64)];
+        if self.alpha {
+            c.push(("SKINNING_ALPHA".to_owned(), 1));
+        }
+        c
+    }
+
+    /// Evaluates the pose: palette as row-major 4×3 bones, plus bone alpha.
+    fn evaluate(&mut self, seconds: f32) -> (Vec<BoneMatrix>, Vec<f32>) {
+        self.rig.evaluate(&self.layers, seconds, &mut self.pose);
+        let bones = self.pose.palette().iter().map(|m| bone_rows(&m.0)).collect();
+        (bones, self.pose.bone_alpha().to_vec())
+    }
+}
+
+/// Column-major 4×4 (translation in 12..15) → the rows of `float4x3` for `pos × M`.
+fn bone_rows(m: &[f32; 16]) -> BoneMatrix {
+    [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10], m[12], m[13], m[14]]
+}
+
 struct Drawable {
     node: usize,
+    skin: Option<Skin>,
     content: Content,
     base: Option<Pass>,
     effects: Vec<EffectRun>,
@@ -253,9 +488,12 @@ pub struct SceneRenderer {
     compose: Option<Pass>,
     /// Compose passes for layer blend modes (`colorBlendMode`), `None` when unavailable.
     compose_modes: HashMap<i64, Option<Pass>>,
+    /// Video textures, advanced with scene time.
+    videos: Vec<crate::video::VideoPlayer>,
+    /// Each effect layer's latest result, by node id.
+    composites: HashMap<i64, Tex>,
     blit: Option<Pass>,
     bloom: Option<[Pass; 4]>,
-    particle_program: Option<Rc<crate::program::Program>>,
     canvas: Option<Canvas>,
     pool: Pool,
     copy_dirty: Cell<bool>,
@@ -353,9 +591,10 @@ impl SceneRenderer {
             report: LoadReport::default(),
             compose: None,
             compose_modes: HashMap::new(),
+            composites: HashMap::new(),
+            videos: Vec::new(),
             blit: None,
             bloom: None,
-            particle_program: None,
             canvas: None,
             pool: Pool { free: Vec::new() },
             copy_dirty: Cell::new(true),
@@ -375,6 +614,8 @@ impl SceneRenderer {
         };
         r.build()?;
         r.evaluate();
+        // particles prewarmed by their preset's start time show from the first frame
+        r.step_particles(0.0);
         Ok(r)
     }
 
@@ -417,14 +658,15 @@ impl SceneRenderer {
                 frame_override: None,
                 effects_visible: BTreeMap::new(),
                 scripted: Vec::new(),
-                layer_override: None,
+                layer_override: ScriptLayer::default(),
+                script_seen: None,
             });
         }
         for (i, n) in nodes.iter().enumerate() {
             let built = match &n.kind {
                 NodeKind::Image(img) => self.image_drawable(i, n, img).map(Some),
                 NodeKind::Text(t) => self.text_drawable(i, n, t).map(Some),
-                NodeKind::Particles(p) => self.particle_drawable(i, &p.preset).map(Some),
+                NodeKind::Particles(p) => self.particle_drawable(i, p).map(Some),
                 NodeKind::Model { path } => self.model_drawable(i, path).map(Some),
                 NodeKind::Sound(s) => {
                     self.report.sounds += 1;
@@ -481,6 +723,21 @@ impl SceneRenderer {
         }
         let found = candidates.iter().find_map(|c| self.assets.read_in(prefixes, c));
         let t = match found {
+            Some((path, bytes)) if let Some(mp4) = video_payload(&bytes) => {
+                match crate::video::VideoPlayer::open(&self.device, &self.ctx, &mp4) {
+                    Ok(v) => {
+                        let (w, h) = v.size();
+                        let t = GpuTexture { pages: vec![v.tex.clone()], format_id: 0, texture_size: (w, h), image_size: (w, h), sprites: None, clamp: false, nearest: false };
+                        self.videos.push(v);
+                        self.report.videos += 1;
+                        Some(Rc::new(t))
+                    }
+                    Err(e) => {
+                        self.report.warnings.push(format!("texture {path}: {e}; showing a still"));
+                        GpuTexture::load(&self.device, &bytes).ok().map(Rc::new)
+                    }
+                }
+            }
             Some((path, bytes)) => match GpuTexture::load(&self.device, &bytes) {
                 Ok(t) => Some(Rc::new(t)),
                 Err(e) => {
@@ -617,7 +874,26 @@ impl SceneRenderer {
         if img.blend_mode != 0 && !has_effects {
             extra.push(("BLENDMODE".to_owned(), img.blend_mode));
         }
-        let base = match self.pass(&[], &mp, img.material_override.as_ref(), &extra, None) {
+        let mut meshes = Vec::new();
+        let mut puppet = None;
+        if let Some(pp) = &desc.puppet {
+            match self.assets.read(pp).map(|b| wf_pkg::Model::parse(&b)) {
+                Some(Ok(m)) => {
+                    for mesh in &m.meshes {
+                        meshes.push(mdl_mesh(&self.device, mesh)?);
+                    }
+                    puppet = Some(Rc::new(m));
+                }
+                Some(Err(e)) => self.report.warnings.push(format!("{}: puppet {pp}: {e}", n.name)),
+                None => self.report.warnings.push(format!("{}: puppet {pp} not found", n.name)),
+            }
+        }
+        let skin = puppet.as_deref().and_then(|m| Skin::new(m, &img.puppet_layers));
+        let skinned_extra: Vec<(String, i64)> = extra.iter().cloned().chain(skin.iter().flat_map(Skin::combos)).collect();
+        let built = self
+            .pass(&[], &mp, img.material_override.as_ref(), &skinned_extra, None)
+            .or_else(|_| self.pass(&[], &mp, img.material_override.as_ref(), &extra, None));
+        let base = match built {
             Ok(p) => p,
             Err(e) => {
                 self.report.fallback_materials += 1;
@@ -649,22 +925,12 @@ impl SceneRenderer {
             _ => [1.0, 1.0],
         };
         let uv_max = if uv_max[0] <= 0.0 || uv_max[1] <= 0.0 { [1.0, 1.0] } else { uv_max };
-        let mut meshes = Vec::new();
-        let mut puppet = None;
-        if let Some(pp) = &desc.puppet {
-            match self.assets.read(pp).map(|b| wf_pkg::Model::parse(&b)) {
-                Some(Ok(m)) => {
-                    for mesh in &m.meshes {
-                        meshes.push(mdl_mesh(&self.device, mesh)?);
-                    }
-                    puppet = Some(Rc::new(m));
-                }
-                Some(Err(e)) => self.report.warnings.push(format!("{}: puppet {pp}: {e}", n.name)),
-                None => self.report.warnings.push(format!("{}: puppet {pp} not found", n.name)),
-            }
+        if skin.is_some() {
+            self.report.skinned += 1;
         }
         Ok(Drawable {
             node: i,
+            skin,
             content: Content::Image { passthrough, fullscreen: desc.fullscreen, meshes, puppet },
             base: Some(base),
             effects: Vec::new(),
@@ -684,6 +950,7 @@ impl SceneRenderer {
         let base = self.builtin("wf/compose", builtin::MVP_VS, builtin::COMPOSE_FS, &[], Blend::from_material(if t.blend_mode == 0 { "translucent" } else { "additive" }))?;
         Ok(Drawable {
             node: i,
+            skin: None,
             content: Content::Text { node: Box::new(t.clone()), style: None },
             base: Some(base),
             effects: Vec::new(),
@@ -695,44 +962,47 @@ impl SceneRenderer {
         })
     }
 
-    fn particle_drawable(&mut self, i: usize, preset: &str) -> Result<Drawable, RenderError> {
+    fn particle_drawable(&mut self, i: usize, node: &wf_scene::ParticleNode) -> Result<Drawable, RenderError> {
         self.report.particle_systems += 1;
+        let preset = node.preset.as_str();
         let (_, text) = self.assets.read_text(&[], preset).ok_or_else(|| RenderError::Asset(format!("particle preset {preset} not found")))?;
         let definition = wf_library::parse_relaxed(&text).map_err(|e| RenderError::Asset(format!("{preset}: {e}")))?;
         let system = wf_scene::ParticleSystem::parse(&text).map_err(|e| RenderError::Asset(format!("{preset}: {e}")))?;
-        let program = match &self.particle_program {
-            Some(p) => p.clone(),
-            None => {
-                let dirs = self.include_dirs();
-                let p = self.programs.get(&Source { key: "wf/particle", vertex: builtin::PARTICLE_VS, fragment: builtin::PARTICLE_FS }, &BTreeMap::new(), AlphaOutput::Straight, &dirs, true)?;
-                self.particle_program = Some(p.clone());
-                p
-            }
-        };
-        let mut blend = Blend::Additive;
-        let mut tex = None;
-        if let Some(path) = &system.material
-            && let Ok((_, m)) = self.material(&[], path)
-                && let Some(mp) = m.passes.first() {
-                    blend = Blend::from_material(&mp.blending);
-                    if blend == Blend::Opaque {
-                        blend = Blend::Translucent;
-                    }
-                    if let Some(Some(name)) = mp.textures.first() {
-                        tex = self.texture(&[], name);
-                    }
+        let quality = if self.quality == Quality::Low { 0.5 } else { 1.0 };
+        let seed = (self.nodes[i].id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5EED;
+        let assets = &self.assets;
+        let mut load = |path: &str| assets.read_text(&[], path).and_then(|(_, t)| wf_scene::ParticleSystem::parse(&t).ok());
+        let mut sim = wf_particles::Simulation::new(&system, &node.tuning(&self.user), seed, quality, &mut load);
+        for u in sim.unknown_modules().iter().take(4) {
+            self.report.warnings.push(format!("{preset}: unsupported particle module {u}"));
+        }
+        let mut materials = Vec::new();
+        sim_materials(&sim, &mut materials);
+        let mut runs = Vec::new();
+        let mut frames = Vec::new();
+        let kinds = {
+            fn walk(s: &wf_particles::Simulation, out: &mut Vec<bool>) {
+                out.push(matches!(s.renderer(), wf_particles::Renderer::Rope { .. } | wf_particles::Renderer::RopeTrail { .. }));
+                for c in s.children() {
+                    walk(&c.sim, out);
                 }
-        let mut pass = Pass::new(program, blend);
-        let sheet = tex.as_ref().and_then(|t| {
-            let s = t.sprites.as_ref()?;
-            let f = sprite_frame(s, t.texture_size, 0.0, Some(0))?;
-            Some([(t.texture_size.0 as f32 / f.size[0].max(1.0)).round().max(1.0), (t.texture_size.1 as f32 / f.size[1].max(1.0)).round().max(1.0)])
-        });
-        pass.textures[0] = tex.map(TexRef::Asset).or_else(|| GpuTexture::from_rgba(&self.device, 1, 1, &[255; 4]).ok().map(|t| TexRef::Asset(Rc::new(t))));
+            }
+            let mut k = Vec::new();
+            walk(&sim, &mut k);
+            k
+        };
+        for (m, strips) in materials.iter().zip(kinds) {
+            let (run, f) = self.particle_run(m.as_deref(), strips)?;
+            runs.push(run);
+            frames.push(f);
+        }
+        set_sim_frames(&mut sim, &frames, &mut 0);
+        let base = runs.first().map(|r| Pass::new(r.pass.program.clone(), r.pass.blend));
         Ok(Drawable {
             node: i,
-            content: Content::Particles(Box::new(ParticleState { preset: preset.to_owned(), definition, instances: Vec::new(), buffer: None, sheet: sheet.unwrap_or([1.0, 1.0]) })),
-            base: Some(pass),
+            skin: None,
+            content: Content::Particles(Box::new(ParticleState { preset: preset.to_owned(), definition, sim: Some(sim), runs })),
+            base,
             effects: Vec::new(),
             size: [1.0, 1.0],
             quad: Mesh::quad(&self.device, -0.5, -0.5, 0.5, 0.5, [1.0, 1.0])?,
@@ -740,6 +1010,65 @@ impl SceneRenderer {
             color_blend_mode: 0,
             sprite: None,
         })
+    }
+
+    /// The pass for one particle system's material, plus its sprite frame count.
+    fn particle_run(&mut self, material: Option<&str>, strips: bool) -> Result<(ParticleRun, u32), RenderError> {
+        let dirs = self.include_dirs();
+        let mut blend = Blend::Additive;
+        let mut tex = None;
+        let mut refract: Option<(Option<String>, f32)> = None;
+        if let Some(path) = material
+            && let Ok((_, m)) = self.material(&[], path)
+            && let Some(mp) = m.passes.first()
+        {
+            blend = Blend::from_material(&mp.blending);
+            if blend == Blend::Opaque {
+                blend = Blend::Translucent;
+            }
+            if let Some(Some(name)) = mp.textures.first() {
+                tex = self.texture(&[], name);
+            }
+            if !strips && mp.combos.get("REFRACT").is_some_and(|v| *v != 0) {
+                let amount = mp.constants.iter().find(|(k, _)| k.contains("refract")).and_then(|(_, p)| p.f32(&self.user)).unwrap_or(0.05);
+                refract = Some((mp.textures.get(1).cloned().flatten(), amount));
+            }
+        }
+        let (key, vs, combos): (&str, &str, BTreeMap<String, i64>) = match (strips, refract.is_some()) {
+            (true, _) => ("wf/rope", builtin::ROPE_VS, BTreeMap::new()),
+            (false, true) => ("wf/particle", builtin::PARTICLE_VS, [("REFRACT".to_owned(), 1)].into()),
+            (false, false) => ("wf/particle", builtin::PARTICLE_VS, BTreeMap::new()),
+        };
+        let program = self.programs.get(&Source { key, vertex: vs, fragment: builtin::PARTICLE_FS }, &combos, AlphaOutput::Straight, &dirs, !strips)?;
+        let mut pass = Pass::new(program, blend);
+        let frames = tex.as_ref().and_then(|t| t.sprites.as_ref()).map_or(1, |s| s.frames.len().max(1) as u32);
+        let sheet = tex.as_ref().and_then(|t| {
+            let s = t.sprites.as_ref()?;
+            let f = sprite_frame(s, t.texture_size, 0.0, Some(0))?;
+            Some([(t.texture_size.0 as f32 / f.size[0].max(1.0)).round().max(1.0), (t.texture_size.1 as f32 / f.size[1].max(1.0)).round().max(1.0)])
+        });
+        let fmt = tex.as_ref().map_or(0, |t| t.format_id);
+        let tex_format = [f32::from(u8::from(fmt == 8)), f32::from(u8::from(fmt == 9))];
+        pass.textures[0] = tex.map(TexRef::Asset).or_else(|| GpuTexture::from_rgba(&self.device, 1, 1, &[255; 4]).ok().map(|t| TexRef::Asset(Rc::new(t))));
+        let mut refract_amount = 0.0;
+        if let Some((normal, amount)) = refract {
+            pass.textures[1] = normal.and_then(|n| self.tex_ref(&[], &n));
+            pass.textures[2] = Some(TexRef::Target("_rt_FullFrameBuffer".into()));
+            refract_amount = amount;
+        }
+        let run = ParticleRun {
+            refract: refract_amount,
+            pass,
+            strips,
+            sheet: sheet.unwrap_or([1.0, 1.0]),
+            tex_format,
+            instances: Vec::new(),
+            buffer: None,
+            strip_verts: Vec::new(),
+            strip_indices: Vec::new(),
+            strip_mesh: None,
+        };
+        Ok((run, frames))
     }
 
     fn model_drawable(&mut self, i: usize, path: &str) -> Result<Drawable, RenderError> {
@@ -753,11 +1082,14 @@ impl SceneRenderer {
         let bytes = self.assets.read(&mdl_path).ok_or_else(|| RenderError::Asset(format!("{mdl_path} not found")))?;
         let model = wf_pkg::Model::parse(&bytes).map_err(|e| RenderError::Asset(format!("{mdl_path}: {e}")))?;
         let mut parts = Vec::new();
+        let skin = Skin::new(&model, &[]);
+        let combos = skin.as_ref().map(Skin::combos).unwrap_or_default();
         for mesh in &model.meshes {
+            let extra: &[(String, i64)] = if mesh.is_skinned() { &combos } else { &[] };
             let pass = match self.material(&[], mesh.material()) {
                 Ok((_, m)) => {
                     let mp = m.passes.first().cloned().unwrap_or_default();
-                    let mut p = self.pass(&[], &mp, None, &[], None).or_else(|_| {
+                    let mut p = self.pass(&[], &mp, None, extra, None).or_else(|_| self.pass(&[], &mp, None, &[], None)).or_else(|_| {
                         self.report.fallback_materials += 1;
                         self.fallback_pass(&[], Some(&mp))
                     })?;
@@ -777,6 +1109,7 @@ impl SceneRenderer {
         }
         Ok(Drawable {
             node: i,
+            skin,
             content: Content::Model { parts, model: Rc::new(model) },
             base: None,
             effects: Vec::new(),
@@ -815,8 +1148,7 @@ impl SceneRenderer {
                     let mp = m.passes.first().cloned().unwrap_or_default();
                     let inst = e.passes.get(draw_index);
                     draw_index += 1;
-                    // effect passes write whole buffers: blending would mix with stale contents
-                    let pass = self.pass(&prefixes, &mp, inst, &[], Some(Blend::Opaque))?;
+                    let pass = self.pass(&prefixes, &mp, inst, &[], None)?;
                     steps.push(StepRun::Draw { pass: Box::new(pass), target: target.clone(), binds: binds.clone() });
                 }
                 EffectStep::Command { command, source, target } => {
@@ -853,7 +1185,9 @@ impl SceneRenderer {
             }
         };
         for (i, n) in nodes.iter().enumerate() {
-            host.register_layer(&self.layer_state(i, n));
+            let st = self.layer_state(i, n);
+            host.register_layer(&st);
+            self.nodes[i].script_seen = Some(st);
         }
         let c = &self.scene.camera;
         let d = |a: [f32; 3]| a.map(f64::from);
@@ -991,20 +1325,18 @@ impl SceneRenderer {
                 }
                 _ => {}
             }
-            if let Some(o) = &st.layer_override {
-                let f = |a: [f64; 3]| a.map(|x| x as f32);
-                st.origin = f(o.origin);
-                st.scale = f(o.scale);
-                st.angles = f(o.angles);
-                st.visible = o.visible;
-                st.alpha = o.alpha as f32;
-                st.color = f(o.color);
-                if matches!(n.kind, NodeKind::Text(_)) {
-                    st.text = o.text.clone();
-                }
-                st.effects_visible = o.effects.clone();
-                st.frame_override = (o.texture_frame_count > 0 && o.texture_frame > 0).then_some(o.texture_frame as usize);
+            let o = &st.layer_override;
+            st.origin = o.origin.unwrap_or(st.origin);
+            st.scale = o.scale.unwrap_or(st.scale);
+            st.angles = o.angles.unwrap_or(st.angles);
+            st.visible = o.visible.unwrap_or(st.visible);
+            st.alpha = o.alpha.unwrap_or(st.alpha);
+            st.color = o.color.unwrap_or(st.color);
+            if let (Some(t), NodeKind::Text(_)) = (&o.text, &n.kind) {
+                st.text = t.clone();
             }
+            st.effects_visible = o.effects.clone();
+            st.frame_override = o.frame;
             for (kind, v) in &st.scripted {
                 use wf_script::Value as V;
                 let v3f = |a: &[f64; 3]| a.map(|x| x as f32);
@@ -1221,6 +1553,12 @@ impl SceneRenderer {
         }
         self.run_scripts(dt, inputs);
         self.evaluate();
+        self.step_particles(dt);
+        for v in &mut self.videos {
+            if let Err(e) = v.advance(&self.ctx, dt) {
+                self.report.warnings.push(e.to_string());
+            }
+        }
     }
 
     fn cursor_world(&self) -> [f64; 3] {
@@ -1280,7 +1618,9 @@ impl SceneRenderer {
         }
         for (name, st) in changes {
             for n in self.nodes.iter_mut().filter(|n| n.name == name) {
-                n.layer_override = Some(st.clone());
+                let before = n.script_seen.take().unwrap_or_default();
+                n.layer_override.merge(&before, &st);
+                n.script_seen = Some(st.clone());
             }
         }
     }
@@ -1294,6 +1634,7 @@ impl SceneRenderer {
                 depth: gpu::depth_buffer(&self.device, w, h)?,
             });
             self.pool.free.clear();
+            self.composites.clear();
         }
         Ok(())
     }
@@ -1355,6 +1696,7 @@ impl SceneRenderer {
             ambient: self.scene.general.ambient_color.color(&self.user).unwrap_or([0.2; 3]),
             skylight: self.scene.general.skylight_color.color(&self.user).unwrap_or([0.3; 3]),
             canvas: &canvas.color,
+            composites: &self.composites,
             frame_copy: &canvas.copy,
             copy_dirty: &self.copy_dirty,
             white: &self.white,
@@ -1433,48 +1775,69 @@ impl SceneRenderer {
         Ok(())
     }
 
-    fn prepare_particles(&mut self) -> Result<(), RenderError> {
-        let Some(sim) = self.particles.as_mut() else { return Ok(()) };
-        for d in &mut self.drawables {
+    /// Advances particle systems (built-in, or an app's simulator) by `dt`.
+    fn step_particles(&mut self, dt: f32) {
+        let mut drawables = std::mem::take(&mut self.drawables);
+        let eye = self.perspective().then(|| self.camera(self.size.0, self.size.1).2);
+        let cursor = self.cursor_world().map(|v| v as f32);
+        for d in &mut drawables {
             let Content::Particles(p) = &mut d.content else { continue };
-            let n = &self.nodes[d.node];
-            let transform = {
-                let mut m = Mat4::IDENTITY;
-                let mut at = Some(d.node);
-                let mut guard = 0;
-                while let Some(k) = at {
-                    let s = &self.nodes[k];
-                    m = m * Mat4::srt(s.scale, s.angles, s.origin);
-                    at = s.parent;
-                    guard += 1;
-                    if guard > 64 {
-                        break;
-                    }
-                }
-                m
-            };
-            p.instances.clear();
-            let req = ParticleRequest {
-                node_id: n.id,
-                node_name: &n.name,
-                preset: &p.preset,
-                definition: &p.definition,
-                transform: transform.flat(),
-                time: self.time,
-                dt: self.last_dt,
-                user: &self.user,
-            };
-            sim.simulate(&req, &mut p.instances);
-            if p.instances.is_empty() {
+            let world = self.world(d.node);
+            let scale = (world.0[0][0].powi(2) + world.0[0][1].powi(2) + world.0[0][2].powi(2)).sqrt();
+            if let Some(ext) = self.particles.as_mut() {
+                let n = &self.nodes[d.node];
+                let Some(run) = p.runs.first_mut() else { continue };
+                run.instances.clear();
+                let req = ParticleRequest {
+                    node_id: n.id,
+                    node_name: &n.name,
+                    preset: &p.preset,
+                    definition: &p.definition,
+                    transform: world.flat(),
+                    time: self.time,
+                    dt,
+                    user: &self.user,
+                    audio: &self.audio,
+                };
+                ext.simulate(&req, &mut run.instances);
                 continue;
             }
-            let need = p.instances.len();
-            if p.buffer.as_ref().is_none_or(|(_, cap)| *cap < need) {
-                let cap = need.next_power_of_two().max(64);
-                let zeros = vec![ParticleInstance::default(); cap];
-                p.buffer = Some((buffer(&self.device, as_bytes(&zeros), D3D11_BIND_VERTEX_BUFFER, true)?, cap));
+            let Some(sim) = p.sim.as_mut() else { continue };
+            sim.set_cursor(Some(xform(&world.inverse(), cursor, 1.0)));
+            if dt > 0.0 {
+                sim.step(dt);
             }
-            gpu::write_buffer(&self.ctx, &p.buffer.as_ref().expect("made above").0, as_bytes(&p.instances))?;
+            fill_runs(sim, &mut p.runs, &mut 0, &world, scale, eye);
+        }
+        self.drawables = drawables;
+    }
+
+    /// Uploads particle instances and strips for this frame.
+    fn prepare_particles(&mut self) -> Result<(), RenderError> {
+        for d in &mut self.drawables {
+            let Content::Particles(p) = &mut d.content else { continue };
+            for run in &mut p.runs {
+                let need = run.instances.len();
+                if need > 0 {
+                    if run.buffer.as_ref().is_none_or(|(_, cap)| *cap < need) {
+                        let cap = need.next_power_of_two().max(64);
+                        let zeros = vec![ParticleInstance::default(); cap];
+                        run.buffer = Some((buffer(&self.device, as_bytes(&zeros), D3D11_BIND_VERTEX_BUFFER, true)?, cap));
+                    }
+                    gpu::write_buffer(&self.ctx, &run.buffer.as_ref().expect("made above").0, as_bytes(&run.instances))?;
+                }
+                let (nv, ni) = (run.strip_verts.len(), run.strip_indices.len());
+                if ni > 0 {
+                    if run.strip_mesh.as_ref().is_none_or(|(_, vc, ic)| *vc < nv || *ic < ni) {
+                        let (vc, ic) = (nv.next_power_of_two().max(64), ni.next_power_of_two().max(96));
+                        run.strip_mesh = Some((Mesh::dynamic(&self.device, vc, ic)?, vc, ic));
+                    }
+                    let (mesh, _, _) = run.strip_mesh.as_mut().expect("made above");
+                    gpu::write_buffer(&self.ctx, &mesh.vb, as_bytes(&run.strip_verts))?;
+                    gpu::write_buffer(&self.ctx, &mesh.ib, as_bytes(&run.strip_indices))?;
+                    mesh.count = ni as u32;
+                }
+            }
         }
         Ok(())
     }
@@ -1582,24 +1945,34 @@ impl SceneRenderer {
         // Models and particles never take the effect path.
         match &mut d.content {
             Content::Model { parts, model } => {
-                let bones = self.pose(node_id, model);
+                let (bones, alpha) = self.pose(d.skin.as_mut(), node_id, model);
+                let extra = [("g_BonesAlpha", alpha)];
                 let mut f = self.frame_context(canvas);
                 f.lights = lights;
                 for (mesh, pass) in parts.iter_mut() {
-                    draw(pass, &f, &canvas_out, mesh, &DrawArgs { model: world, layer: Some(layer), bones: &bones, ..Default::default() })?;
+                    draw(pass, &f, &canvas_out, mesh, &DrawArgs { model: world, layer: Some(layer), bones: &bones, extra: &extra, ..Default::default() })?;
                 }
                 return Ok(());
             }
             Content::Particles(p) => {
-                let (Some(pass), Some((buf, _))) = (d.base.as_mut(), p.buffer.as_ref()) else { return Ok(()) };
-                if p.instances.is_empty() {
-                    return Ok(());
-                }
-                let alpha_only = matches!(&pass.textures[0], Some(TexRef::Asset(t)) if t.format_id == 9);
-                let extra = [("g_WfSheet", vec![p.sheet[0], p.sheet[1], 0.0, 0.0]), ("g_WfAlphaOnly", vec![f32::from(u8::from(alpha_only))])];
                 let mut f = self.frame_context(canvas);
                 f.lights = lights;
-                return draw(pass, &f, &canvas_out, &self.unit_quad, &DrawArgs { instances: Some((buf, p.instances.len() as u32)), extra: &extra, ..Default::default() });
+                for run in &mut p.runs {
+                    let extra = [
+                        ("g_WfSheet", vec![run.sheet[0], run.sheet[1], 0.0, 0.0]),
+                        ("g_WfTexFormat", run.tex_format.to_vec()),
+                        ("g_WfRefract", vec![run.refract]),
+                    ];
+                    if run.strips {
+                        if let Some((mesh, _, _)) = run.strip_mesh.as_ref().filter(|_| !run.strip_indices.is_empty()) {
+                            draw(&mut run.pass, &f, &canvas_out, mesh, &DrawArgs { extra: &extra, ..Default::default() })?;
+                        }
+                    } else if let (Some((buf, _)), false) = (run.buffer.as_ref(), run.instances.is_empty()) {
+                        let args = DrawArgs { instances: Some((buf, run.instances.len() as u32)), extra: &extra, ..Default::default() };
+                        draw(&mut run.pass, &f, &canvas_out, &self.unit_quad, &args)?;
+                    }
+                }
+                return Ok(());
             }
             _ => {}
         }
@@ -1607,10 +1980,11 @@ impl SceneRenderer {
             Content::Image { passthrough, fullscreen, meshes, puppet } => (*passthrough, *fullscreen, meshes.as_slice(), puppet.clone()),
             _ => (false, false, &[][..], None),
         };
-        let bones = match &puppet {
-            Some(m) => self.pose(node_id, m),
-            None => Vec::new(),
+        let (bones, bone_alpha) = match &puppet {
+            Some(m) => self.pose(d.skin.as_mut(), node_id, m),
+            None => (Vec::new(), Vec::new()),
         };
+        let bone_extra = [("g_BonesAlpha", bone_alpha)];
         let size = d.size;
         let [ow, oh] = self.ortho_size();
         // quads are unit-sized: scale them to the layer; puppets are already in pixels
@@ -1626,7 +2000,7 @@ impl SceneRenderer {
             }
             let mut f = self.frame_context(canvas);
             f.lights = lights;
-            let args = DrawArgs { model, mvp: screen_mvp, layer: Some(layer), sprite, bones: &bones, ..Default::default() };
+            let args = DrawArgs { model, mvp: screen_mvp, layer: Some(layer), sprite, bones: &bones, extra: &bone_extra, ..Default::default() };
             if puppet_meshes.is_empty() {
                 return draw(base, &f, &canvas_out, &d.quad, &args);
             }
@@ -1652,7 +2026,10 @@ impl SceneRenderer {
                     Some([a, b]) => (a, b),
                     None => (((fw as f32) / t.scale).round().max(1.0) as u32, ((fh as f32) / t.scale).round().max(1.0) as u32),
                 };
-                extra_targets.push((t.name.clone(), self.pool.take(&self.device, tw, th)?));
+                let tex = self.pool.take(&self.device, tw, th)?;
+                // SAFETY: live render target view.
+                unsafe { self.ctx.ClearRenderTargetView(tex.rtv.as_ref().expect("render target"), &[0.0; 4]) };
+                extra_targets.push((t.name.clone(), tex));
             }
         }
         let mode = d.color_blend_mode;
@@ -1689,7 +2066,7 @@ impl SceneRenderer {
             let mesh_list: Vec<&Mesh> = if puppet_meshes.is_empty() { vec![fbo_quad.unwrap_or(quad)] } else { puppet_meshes.iter().collect() };
             let mut r = Ok(());
             for m in mesh_list {
-                r = draw(base, &f, &out(&cur), m, &DrawArgs { model, mvp: Some(base_mvp), layer: Some(layer), sprite, bones: &bones, ..Default::default() });
+                r = draw(base, &f, &out(&cur), m, &DrawArgs { model, mvp: Some(base_mvp), layer: Some(layer), sprite, bones: &bones, extra: &bone_extra, ..Default::default() });
                 if r.is_err() {
                     break;
                 }
@@ -1708,8 +2085,14 @@ impl SceneRenderer {
                             let named: Vec<(String, &Tex)> = extra_targets.iter().map(|(n, t)| (n.clone(), t)).collect();
                             let fbo = target.as_deref().and_then(|t| named.iter().find(|(n, _)| n.eq_ignore_ascii_case(t)).map(|(_, x)| *x));
                             let dest: &Tex = fbo.unwrap_or(&other);
-                            // SAFETY: live render target view.
-                            unsafe { self.ctx.ClearRenderTargetView(dest.rtv.as_ref().expect("render target"), &[0.0; 4]) };
+                            if matches!(pass.blend, Blend::Opaque | Blend::Disabled) {
+                                // SAFETY: live render target view.
+                                unsafe { self.ctx.ClearRenderTargetView(dest.rtv.as_ref().expect("render target"), &[0.0; 4]) };
+                            } else if fbo.is_none() {
+                                // blending passes draw over the layer as it is so far
+                                // SAFETY: both ping-pong buffers share size and format.
+                                unsafe { self.ctx.CopyResource(&other.texture, &cur.texture) };
+                            }
                             draw(pass, &f, &out(dest), &self.fullscreen, &DrawArgs { model, mvp: Some(Mat4::IDENTITY), previous: Some(&cur), named: &named, ..Default::default() })?;
                             if fbo.is_none() {
                                 std::mem::swap(&mut cur, &mut other);
@@ -1743,7 +2126,10 @@ impl SceneRenderer {
         } else {
             self.compose = Some(compose);
         }
-        self.pool.give(cur);
+        // keep the layer's own result for `_rt_imageLayerComposite_<id>_*` readers
+        if let Some(old) = self.composites.insert(node_id, cur) {
+            self.pool.give(old);
+        }
         self.pool.give(other);
         for (_, t) in extra_targets {
             self.pool.give(t);
@@ -1751,12 +2137,26 @@ impl SceneRenderer {
         result
     }
 
-    fn pose(&mut self, node_id: i64, model: &wf_pkg::Model) -> Vec<BoneMatrix> {
-        let Some(p) = self.poser.as_mut() else { return Vec::new() };
-        self.bones.clear();
-        p.pose(&PoseRequest { node_id, model, time: self.time, dt: self.last_dt }, &mut self.bones);
-        self.bones.clone()
+    /// Bone palette and bone alpha: an app-installed [`Poser`] wins, else the built-in skin.
+    fn pose(&mut self, skin: Option<&mut Skin>, node_id: i64, model: &wf_pkg::Model) -> (Vec<BoneMatrix>, Vec<f32>) {
+        if let Some(p) = self.poser.as_mut() {
+            self.bones.clear();
+            p.pose(&PoseRequest { node_id, model, time: self.time, dt: self.last_dt }, &mut self.bones);
+            return (self.bones.clone(), Vec::new());
+        }
+        skin.map_or((Vec::new(), Vec::new()), |s| s.evaluate(self.time))
     }
+}
+
+/// The MP4 inside a video `.tex`, or a bare MP4 file.
+fn video_payload(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.get(4..8) == Some(b"ftyp") {
+        return Some(bytes.to_vec());
+    }
+    if !bytes.starts_with(b"TEXV") {
+        return None;
+    }
+    wf_pkg::Texture::parse(bytes).ok()?.video().map(<[u8]>::to_vec)
 }
 
 fn mdl_mesh(device: &ID3D11Device, m: &wf_pkg::mdl::Mesh) -> Result<Mesh, RenderError> {

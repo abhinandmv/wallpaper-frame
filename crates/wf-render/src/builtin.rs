@@ -82,6 +82,7 @@ void main() {
 
 /// Camera-facing particle quads from the instance stream (see `ParticleInstance`).
 pub const PARTICLE_VS: &str = "
+// [COMBO] {\"combo\":\"REFRACT\",\"default\":0}
 uniform mat4 g_ViewProjectionMatrix;
 uniform vec3 g_ViewRight;
 uniform vec3 g_ViewUp;
@@ -93,12 +94,22 @@ attribute vec4 a_TexCoordC6;
 attribute vec4 a_TexCoordC7;
 varying vec2 v_TexCoord;
 varying vec4 v_Color;
+#if REFRACT
+varying vec3 v_ScreenCoord;
+#endif
 void main() {
-    float s = sin(a_TexCoordC6.x);
-    float c = cos(a_TexCoordC6.x);
-    vec2 corner = vec2(a_Position.x * c - a_Position.y * s, a_Position.x * s + a_Position.y * c) * a_TexCoordC5.w;
+    // sprite trails stretch along their travel direction (z = angle, w = length)
+    float stretched = step(0.000001, a_TexCoordC6.w);
+    float ang = mix(a_TexCoordC6.x, a_TexCoordC6.z, stretched);
+    vec2 q = a_Position.xy * vec2(mix(a_TexCoordC5.w, a_TexCoordC6.w, stretched), a_TexCoordC5.w);
+    float s = sin(ang);
+    float c = cos(ang);
+    vec2 corner = vec2(q.x * c - q.y * s, q.x * s + q.y * c);
     vec3 p = a_TexCoordC5.xyz + g_ViewRight * corner.x + g_ViewUp * corner.y;
     gl_Position = mul(vec4(p, 1.0), g_ViewProjectionMatrix);
+#if REFRACT
+    v_ScreenCoord = vec3(gl_Position.x, -gl_Position.y, gl_Position.w);
+#endif
     float cols = max(g_WfSheet.x, 1.0);
     float rows = max(g_WfSheet.y, 1.0);
     float f = floor(a_TexCoordC6.y);
@@ -109,13 +120,45 @@ void main() {
 ";
 
 pub const PARTICLE_FS: &str = "
+// [COMBO] {\"combo\":\"REFRACT\",\"default\":0}
 uniform sampler2D g_Texture0;
-uniform float g_WfAlphaOnly;
+// x: two-channel texture (luminance, alpha); y: one-channel texture (alpha only)
+uniform vec2 g_WfTexFormat;
+#if REFRACT
+uniform sampler2D g_Texture1;
+uniform sampler2D g_Texture2;
+uniform float g_WfRefract;
+varying vec3 v_ScreenCoord;
+#endif
 varying vec2 v_TexCoord;
 varying vec4 v_Color;
 void main() {
     vec4 t = texSample2D(g_Texture0, v_TexCoord);
-    t = mix(t, vec4(1.0, 1.0, 1.0, t.r), g_WfAlphaOnly);
+    t = mix(t, t.rrrg, g_WfTexFormat.x);
+    t = mix(t, vec4(1.0, 1.0, 1.0, t.r), g_WfTexFormat.y);
+#if REFRACT
+    // refraction: texture 0 masks, texture 1 is a normal map bending the frame behind (slot 2)
+    float mask = t.a * v_Color.a;
+    vec2 bend = (texSample2D(g_Texture1, v_TexCoord).xy * 2.0 - 1.0) * g_WfRefract * mask;
+    vec2 sc = v_ScreenCoord.xy / v_ScreenCoord.z * 0.5 + 0.5;
+    gl_FragColor = vec4(texSample2D(g_Texture2, sc + bend).rgb, mask);
+#else
     gl_FragColor = t * v_Color;
+#endif
+}
+";
+
+/// Strips for rope and rope-trail particles; vertex colour rides in the tangent slot.
+pub const ROPE_VS: &str = "
+uniform mat4 g_ViewProjectionMatrix;
+attribute vec3 a_Position;
+attribute vec2 a_TexCoord;
+attribute vec4 a_Tangent;
+varying vec2 v_TexCoord;
+varying vec4 v_Color;
+void main() {
+    gl_Position = mul(vec4(a_Position, 1.0), g_ViewProjectionMatrix);
+    v_TexCoord = a_TexCoord;
+    v_Color = a_Tangent;
 }
 ";

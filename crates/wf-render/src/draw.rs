@@ -39,6 +39,15 @@ impl Mesh {
         })
     }
 
+    /// Empty dynamic buffers for geometry rewritten every frame.
+    pub fn dynamic(device: &ID3D11Device, verts: usize, indices: usize) -> Result<Mesh, RenderError> {
+        Ok(Mesh {
+            vb: buffer(device, &vec![0u8; verts * VERTEX_STRIDE as usize], D3D11_BIND_VERTEX_BUFFER, true)?,
+            ib: buffer(device, &vec![0u8; indices * 2], D3D11_BIND_INDEX_BUFFER, true)?,
+            count: 0,
+        })
+    }
+
     /// A quad from (x0,y0) to (x1,y1) facing +z, uv (0,0) at the top-left.
     pub fn quad(device: &ID3D11Device, x0: f32, y0: f32, x1: f32, y1: f32, uv_max: [f32; 2]) -> Result<Mesh, RenderError> {
         let v = |x, y, u, w| Vertex { position: [x, y, 0.0], uv: [u, w], normal: [0.0, 0.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0], weights: [1.0, 0.0, 0.0, 0.0], ..Default::default() };
@@ -115,6 +124,8 @@ pub struct Frame<'a> {
     pub ambient: [f32; 3],
     pub skylight: [f32; 3],
     pub canvas: &'a Tex,
+    /// Effect layers' latest results by node id.
+    pub composites: &'a std::collections::HashMap<i64, Tex>,
     pub frame_copy: &'a Tex,
     pub copy_dirty: &'a Cell<bool>,
     pub white: &'a GpuTexture,
@@ -201,8 +212,13 @@ fn resolve<'a>(r: Option<&'a TexRef>, slot: usize, f: &'a Frame, a: &'a DrawArgs
             if let Some((_, t)) = a.named.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
                 return Some(target(t));
             }
-            // shortcut: other layers' composites (`_rt_imageLayerComposite_*`) read the frame so
-            // far instead of that layer alone; keep per-layer composites if scenes need them.
+            if let Some(rest) = name.strip_prefix("_rt_imageLayerComposite_") {
+                let id: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
+                if let Some(t) = id.parse().ok().and_then(|id: i64| f.composites.get(&id)) {
+                    return Some(target(t));
+                }
+            }
+            // a layer without its own composite (no effects) reads the frame so far
             let frame = ["_rt_FullFrameBuffer", "_rt_MipMappedFrameBuffer", "_rt_imageLayerComposite", "_rt_Default"];
             if frame.iter().any(|p| name.starts_with(p)) {
                 // the canvas is never sampled while bound: draws read a copy refreshed on demand

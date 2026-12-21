@@ -20,7 +20,9 @@
 //!   buffers), and the result is composed onto the canvas with the layer's transform/blending.
 //! - `_rt_FullFrameBuffer` reads a copy of the canvas, refreshed only when something drew since.
 //! - Properties follow user settings, keyframes and SceneScripts every `update`.
-//! - Text renders through DirectWrite; particles and puppets come from plug-ins ([`extend`]).
+//! - Text renders through DirectWrite. Particles run on `wf-particles` and puppets/models on
+//!   `wf-puppet` (apps can swap in their own, see [`extend`]). Video textures decode with
+//!   Media Foundation and follow scene time.
 //!
 //! Assets resolve from the wallpaper's `scene.pkg`, then its folder, then the stock assets.
 
@@ -36,6 +38,7 @@ mod program;
 mod renderer;
 mod text;
 mod texture;
+mod video;
 
 pub use assets::find_stock_assets;
 pub use compare::{Comparison, compare};

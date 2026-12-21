@@ -116,19 +116,24 @@ fn ortho(w: u32, h: u32, objects: &str) -> String {
 
 #[test]
 fn single_textured_layer_and_translucent_overlay() {
+    // a blue backdrop with a quarter-opaque yellow card on its left third
     let scene = ortho(
-        64,
-        64,
-        r#"{"id":1,"name":"BG","image":"models/bg.json","origin":"32 32 0","size":"64 64"},
-           {"id":2,"name":"FG","image":"models/fg.json","origin":"32 32 0","size":"32 32","alpha":0.5}"#,
+        48,
+        48,
+        r#"{"id":10,"name":"Backdrop","image":"models/back.json","origin":"24 24 0","size":"48 48"},
+           {"id":11,"name":"Card","image":"models/card.json","origin":"14 30 0","size":"20 12","alpha":0.25}"#,
     );
-    let mut r = Pkg::new(&scene).layer("bg", "normal", solid(4, 4, [0, 200, 0, 255])).layer("fg", "translucent", solid(4, 4, [200, 0, 0, 255])).load(64, 64, None);
+    let mut r = Pkg::new(&scene)
+        .layer("back", "normal", solid(2, 2, [30, 60, 180, 255]))
+        .layer("card", "translucent", solid(2, 2, [240, 220, 0, 255]))
+        .load(48, 48, None);
     assert_eq!(r.report().image_layers, 2);
     let img = r.capture().unwrap();
-    assert!(near(at(&img, 2, 2), [0, 200, 0], 3), "{:?}", at(&img, 2, 2));
-    assert!(near(at(&img, 32, 32), [100, 100, 0], 3), "{:?}", at(&img, 32, 32));
-    // overlay is 32 px: 20 px from the centre is background again
-    assert!(near(at(&img, 32, 54), [0, 200, 0], 3));
+    assert!(near(at(&img, 40, 40), [30, 60, 180], 3), "backdrop: {:?}", at(&img, 40, 40));
+    // card centre: y=30 up from the bottom is row 18; 0.25·card + 0.75·backdrop
+    assert!(near(at(&img, 14, 18), [83, 100, 135], 3), "card: {:?}", at(&img, 14, 18));
+    // card spans rows 12..24 and columns 4..24
+    assert!(near(at(&img, 14, 9), [30, 60, 180], 3) && near(at(&img, 27, 18), [30, 60, 180], 3));
 }
 
 #[test]
@@ -156,41 +161,44 @@ fn blend_modes_combine_with_what_is_below() {
 
 #[test]
 fn two_pass_effect_ping_pongs_and_animates() {
+    // pass 1 lifts green by `lift·|cos(time)|` into a quarter-size buffer; pass 2 takes green
+    // from that buffer and red/blue from the untouched layer
     let scene = ortho(
-        64,
-        64,
-        r#"{"id":1,"name":"L","image":"models/bg.json","origin":"32 32 0","size":"64 64",
-            "effects":[{"file":"effects/pulse/effect.json","passes":[{"constantshadervalues":{"boost":0.5}},{}]}]}"#,
+        40,
+        40,
+        r#"{"id":21,"name":"Panel","image":"models/panel.json","origin":"20 20 0","size":"40 40",
+            "effects":[{"file":"effects/lift/effect.json","passes":[{"constantshadervalues":{"lift":0.4}},{}]}]}"#,
     );
     let effect = r#"{"passes":[
-        {"material":"materials/p0.json","target":"_rt_Half","bind":[{"name":"previous","index":0}]},
-        {"material":"materials/p1.json","bind":[{"name":"_rt_Half","index":0},{"name":"previous","index":1}]}],
-        "fbos":[{"name":"_rt_Half","scale":2}]}"#;
-    let p0v = "attribute vec3 a_Position; attribute vec2 a_TexCoord; varying vec2 v_TexCoord;
-        void main() { gl_Position = vec4(a_Position, 1.0); v_TexCoord = a_TexCoord; }";
-    let p0f = "uniform sampler2D g_Texture0; uniform float g_Time; uniform float g_Boost; // {\"material\":\"boost\",\"default\":0.2}
+        {"material":"materials/raise.json","target":"_rt_Small","bind":[{"name":"previous","index":0}]},
+        {"material":"materials/merge.json","bind":[{"name":"previous","index":0},{"name":"_rt_Small","index":3}]}],
+        "fbos":[{"name":"_rt_Small","scale":4}]}"#;
+    let raise_fs = "uniform sampler2D g_Texture0; uniform float g_Time; uniform float g_Lift; // {\"material\":\"lift\",\"default\":0.1}
         varying vec2 v_TexCoord;
-        void main() { vec4 c = texSample2D(g_Texture0, v_TexCoord); c.r = saturate(c.r + g_Boost * abs(sin(g_Time))); gl_FragColor = c; }";
-    let p1f = "uniform sampler2D g_Texture0; uniform sampler2D g_Texture1; varying vec2 v_TexCoord;
-        void main() { vec4 fx = texSample2D(g_Texture0, v_TexCoord); vec4 o = texSample2D(g_Texture1, v_TexCoord); gl_FragColor = vec4(fx.r, o.g, fx.b, 1.0); }";
+        void main() { vec4 c = texSample2D(g_Texture0, v_TexCoord); c.g = saturate(c.g + g_Lift * abs(cos(g_Time))); gl_FragColor = c; }";
+    let merge_fs = "uniform sampler2D g_Texture0; uniform sampler2D g_Texture3; varying vec2 v_TexCoord;
+        void main() { vec4 base = texSample2D(g_Texture0, v_TexCoord); vec4 lifted = texSample2D(g_Texture3, v_TexCoord);
+                      gl_FragColor = vec4(base.r, lifted.g, base.b, 1.0); }";
     let mut r = Pkg::new(&scene)
-        .layer("bg", "normal", solid(4, 4, [100, 100, 100, 255]))
-        .add("effects/pulse/effect.json", effect)
-        .add("effects/pulse/materials/p0.json", r#"{"passes":[{"shader":"p0"}]}"#)
-        .add("effects/pulse/materials/p1.json", r#"{"passes":[{"shader":"p1"}]}"#)
-        .add("effects/pulse/shaders/p0.vert", p0v)
-        .add("effects/pulse/shaders/p0.frag", p0f)
-        .add("effects/pulse/shaders/p1.vert", VS)
-        .add("effects/pulse/shaders/p1.frag", p1f)
-        .load(64, 64, None);
+        .layer("panel", "normal", solid(4, 4, [80, 120, 160, 255]))
+        .add("effects/lift/effect.json", effect)
+        .add("effects/lift/materials/raise.json", r#"{"passes":[{"shader":"raise"}]}"#)
+        .add("effects/lift/materials/merge.json", r#"{"passes":[{"shader":"merge"}]}"#)
+        .add("effects/lift/shaders/raise.vert", FX_VS)
+        .add("effects/lift/shaders/raise.frag", raise_fs)
+        .add("effects/lift/shaders/merge.vert", VS)
+        .add("effects/lift/shaders/merge.frag", merge_fs)
+        .load(40, 40, None);
     assert_eq!((r.report().effects_loaded, r.report().effect_passes), (1, 2));
     let a = r.capture().unwrap();
+    // time 0: cos = 1 → green 120 + 0.4·255 = 222
+    assert!(near(at(&a, 20, 20), [80, 222, 160], 3), "{:?}", at(&a, 20, 20));
     r.update(std::f32::consts::FRAC_PI_2, &FrameInputs::default());
     let b = r.capture().unwrap();
-    assert!(near(at(&a, 32, 32), [100, 100, 100], 3), "{:?}", at(&a, 32, 32));
-    assert!(at(&b, 32, 32)[0] > 215 && near(at(&b, 32, 32), [at(&b, 32, 32)[0], 100, 100], 3), "{:?}", at(&b, 32, 32));
+    // cos(π/2) = 0 → back to the layer's own colour
+    assert!(near(at(&b, 20, 20), [80, 120, 160], 3), "{:?}", at(&b, 20, 20));
     let c = compare(&a, &b).unwrap();
-    assert!(c.mae > 30.0 && c.psnr.is_finite());
+    assert!(c.mae > 25.0 && c.psnr.is_finite());
 }
 
 #[test]
@@ -233,20 +241,23 @@ fn user_setting_toggles_visibility_and_feeds_shader_values() {
 #[test]
 fn scripted_text_layer_updates_when_the_script_changes_it() {
     let scene = ortho(
-        256,
-        128,
-        r#"{"id":1,"name":"Clock","origin":"128 64 0","size":"240 100","pointsize":36,"color":"1 1 1",
-            "text":{"value":"00:00","script":"export function update(v) { return engine.runtime < 0.5 ? '11:11' : '88:88'; }"}}"#,
+        200,
+        80,
+        r#"{"id":31,"name":"Ticker","origin":"100 40 0","size":"180 60","pointsize":28,"color":"0.2 1 0.4",
+            "text":{"value":"--","script":"export function update(v) { return engine.runtime > 0.4 ? 'GO 42' : 'WAIT'; }"}}"#,
     );
-    let mut r = Pkg::new(&scene).load(256, 128, None);
+    let mut r = Pkg::new(&scene).load(200, 80, None);
     assert_eq!((r.report().text_layers, r.report().scripts_loaded), (1, 1));
-    r.update(0.1, &FrameInputs::default());
-    let a = r.capture().unwrap();
-    r.update(0.9, &FrameInputs::default());
-    let b = r.capture().unwrap();
-    let lit = |i: &Rgba| i.pixels.as_chunks::<4>().0.iter().filter(|p| p[0] > 128).count();
-    assert!(lit(&a) > 50 && lit(&b) > 50, "{} {}", lit(&a), lit(&b));
-    assert_ne!(a, b);
+    r.update(0.2, &FrameInputs::default());
+    let wait = r.capture().unwrap();
+    r.update(0.5, &FrameInputs::default());
+    let go = r.capture().unwrap();
+    let green = |i: &Rgba| i.pixels.as_chunks::<4>().0.iter().filter(|p| p[1] > 150 && p[0] < 120).count();
+    assert!(green(&wait) > 40 && green(&go) > 40, "{} {}", green(&wait), green(&go));
+    // glyphs stay inside the 180×60 box centred on the canvas
+    let outside = |i: &Rgba| (0..80).any(|y| i.pixel(3, y)[1] > 60 || i.pixel(196, y)[1] > 60);
+    assert!(!outside(&wait) && !outside(&go));
+    assert!(compare(&wait, &go).unwrap().mae > 0.5, "text changed");
 }
 
 #[test]
@@ -272,56 +283,60 @@ fn sprite_sheet_advances_frames() {
 
 #[test]
 fn perspective_camera_uses_depth() {
-    let scene = r#"{"camera":{"eye":"0 0 100","center":"0 0 0","up":"0 1 0"},
-        "general":{"orthogonalprojection":null,"fov":60,"nearz":0.1,"farz":1000,"clearcolor":"0 0 0"},
+    // the small magenta tile sits in front of the large cyan wall although it is drawn first
+    let scene = r#"{"camera":{"eye":"0 10 80","center":"0 10 0","up":"0 1 0"},
+        "general":{"orthogonalprojection":null,"fov":45,"nearz":1,"farz":500,"clearcolor":"0 0 0"},
         "objects":[
-          {"id":1,"name":"Near","image":"models/near.json","origin":"0 0 20","size":"20 20"},
-          {"id":2,"name":"Far","image":"models/far.json","origin":"0 0 -20","size":"200 200"},
-          {"id":3,"name":"Lamp","light":"point","origin":"0 0 50","color":"1 0.5 0","radius":50},
-          {"id":4,"name":"Music","sound":["sounds/a.wav"],"volume":0.65,"playbackmode":"loop"}]}"#;
+          {"id":41,"name":"Tile","image":"models/tile.json","origin":"0 10 30","size":"16 16"},
+          {"id":42,"name":"Wall","image":"models/wall.json","origin":"0 10 -40","size":"300 300"},
+          {"id":43,"name":"Sun","light":"point","origin":"5 40 20","color":"1 0.9 0.7","radius":120},
+          {"id":44,"name":"Rain","sound":["audio/rain.ogg"],"volume":0.4,"playbackmode":"random","mintime":2,"maxtime":5}]}"#;
     let mat = |n: &str| format!(r#"{{"passes":[{{"shader":"img","depthtest":"enabled","depthwrite":"enabled","textures":["{n}"]}}]}}"#);
     let mut r = Pkg::new(scene)
-        .add("models/near.json", r#"{"material":"materials/near.json"}"#)
-        .add("models/far.json", r#"{"material":"materials/far.json"}"#)
-        .add("materials/near.json", mat("near"))
-        .add("materials/far.json", mat("far"))
-        .add("materials/near.tex", solid(2, 2, [255, 0, 0, 255]))
-        .add("materials/far.tex", solid(2, 2, [0, 0, 255, 255]))
-        .add("sounds/a.wav", b"RIFFfake".to_vec())
-        .load(64, 64, None);
+        .add("models/tile.json", r#"{"material":"materials/tile.json"}"#)
+        .add("models/wall.json", r#"{"material":"materials/wall.json"}"#)
+        .add("materials/tile.json", mat("tile"))
+        .add("materials/wall.json", mat("wall"))
+        .add("materials/tile.tex", solid(2, 2, [230, 20, 200, 255]))
+        .add("materials/wall.tex", solid(2, 2, [20, 210, 230, 255]))
+        .add("audio/rain.ogg", b"OggS-test".to_vec())
+        .load(50, 50, None);
     assert_eq!((r.report().lights, r.report().sounds), (1, 1));
     let s = &r.sounds()[0];
-    assert_eq!((s.name.as_str(), s.mode.as_str()), ("Music", "loop"));
-    assert!((s.volume - 0.65).abs() < 1e-4 && s.files[0].1.as_deref() == Some(&b"RIFFfake"[..]));
+    assert_eq!((s.name.as_str(), s.mode.as_str(), s.min_time, s.max_time), ("Rain", "random", 2.0, 5.0));
+    assert!((s.volume - 0.4).abs() < 1e-4 && s.files[0].1.as_deref() == Some(&b"OggS-test"[..]));
     let img = r.capture().unwrap();
-    assert!(near(at(&img, 32, 32), [255, 0, 0], 2), "near quad occludes: {:?}", at(&img, 32, 32));
-    assert!(near(at(&img, 2, 2), [0, 0, 255], 2), "far quad around it: {:?}", at(&img, 2, 2));
+    assert!(near(at(&img, 25, 25), [230, 20, 200], 2), "tile in front: {:?}", at(&img, 25, 25));
+    assert!(near(at(&img, 3, 46), [20, 210, 230], 2), "wall behind: {:?}", at(&img, 3, 46));
 }
 
-struct Fountain;
+/// An app-side simulator: one orange square sliding down and right from the node.
+struct Slider;
 
-impl ParticleSimulator for Fountain {
+impl ParticleSimulator for Slider {
     fn simulate(&mut self, req: &ParticleRequest, out: &mut Vec<ParticleInstance>) {
-        let x = req.transform[12] + req.time * 10.0;
-        out.push(ParticleInstance { position: [x, req.transform[13], 0.0], size: 8.0, color: [1.0, 1.0, 0.0, 1.0], ..Default::default() });
+        let (x, y) = (req.transform[12] + req.time * 6.0, req.transform[13] - req.time * 2.0);
+        out.push(ParticleInstance { position: [x, y, 0.0], size: 6.0, color: [1.0, 0.5, 0.0, 1.0], ..Default::default() });
     }
 }
 
 #[test]
-fn particles_draw_simulator_instances_with_the_preset_material() {
-    let scene = ortho(64, 16, r#"{"id":1,"name":"P","particle":"particles/p.json","origin":"8 8 0"}"#);
+fn app_simulators_replace_the_built_in_one() {
+    // the preset has no emitter: the built-in simulation would draw nothing
+    let scene = ortho(60, 30, r#"{"id":51,"name":"Embers","particle":"particles/embers.json","origin":"10 20 0"}"#);
     let mut r = Pkg::new(&scene)
-        .add("particles/p.json", r#"{"material":"materials/spark.json","maxcount":10,"emitter":[],"renderer":[{"name":"sprite"}]}"#)
-        .add("materials/spark.json", r#"{"passes":[{"shader":"genericparticle","blending":"translucent","textures":["spark"]}]}"#)
-        .add("materials/spark.tex", solid(2, 2, [255, 255, 255, 255]))
-        .load(64, 16, None);
+        .add("particles/embers.json", r#"{"material":"materials/ember.json","maxcount":5,"emitter":[],"renderer":[{"name":"sprite"}]}"#)
+        .add("materials/ember.json", r#"{"passes":[{"shader":"genericparticle","blending":"translucent","textures":["ember"]}]}"#)
+        .add("materials/ember.tex", solid(2, 2, [255, 255, 255, 255]))
+        .load(60, 30, None);
     assert_eq!(r.report().particle_systems, 1, "{:?}", r.report());
-    assert!(near(at(&r.capture().unwrap(), 8, 8), [0, 0, 0], 1), "no simulator → nothing drawn");
-    r.set_particle_simulator(Box::new(Fountain));
-    r.update(4.0, &FrameInputs::default());
+    assert!(near(at(&r.capture().unwrap(), 10, 10), [0, 0, 0], 1), "built-in: no emitter, nothing drawn");
+    r.set_particle_simulator(Box::new(Slider));
+    r.update(5.0, &FrameInputs::default());
     let img = r.capture().unwrap();
-    assert!(near(at(&img, 48, 8), [255, 255, 0], 2), "{:?}", at(&img, 48, 8));
-    assert!(near(at(&img, 8, 8), [0, 0, 0], 1));
+    // (10 + 30, 20 − 10) = (40, 10) in scene space → row 30 − 10 = 20
+    assert!(near(at(&img, 40, 20), [255, 128, 0], 3), "{:?}", at(&img, 40, 20));
+    assert!(near(at(&img, 10, 10), [0, 0, 0], 1));
 }
 
 #[test]
@@ -365,4 +380,381 @@ fn renders_into_a_caller_bgra_texture_of_another_size() {
     assert_eq!((img.width, img.height), (40, 20));
     // cover-fit: the square scene fills the wide output, cropped top and bottom
     assert!(near(at(&img, 1, 10), [10, 20, 30], 2) && near(at(&img, 38, 1), [10, 20, 30], 2), "{:?}", at(&img, 1, 10));
+}
+
+const FX_VS: &str = "attribute vec3 a_Position; attribute vec2 a_TexCoord; varying vec2 v_TexCoord;
+    void main() { gl_Position = vec4(a_Position, 1.0); v_TexCoord = a_TexCoord; }";
+
+#[test]
+fn effect_passes_honour_their_material_blending() {
+    let scene = ortho(16, 16, r#"{"id":1,"name":"L","image":"models/bg.json","origin":"8 8 0","size":"16 16","effects":[{"file":"effects/glow/effect.json"}]}"#);
+    let fs = "void main() { gl_FragColor = vec4(0.2, 0.0, 0.0, 1.0); }";
+    let mut r = Pkg::new(&scene)
+        .layer("bg", "normal", solid(2, 2, [100, 100, 100, 255]))
+        .add("effects/glow/effect.json", r#"{"passes":[{"material":"materials/glow.json"}]}"#)
+        .add("effects/glow/materials/glow.json", r#"{"passes":[{"shader":"glow","blending":"additive"}]}"#)
+        .add("effects/glow/shaders/glow.vert", FX_VS)
+        .add("effects/glow/shaders/glow.frag", fs)
+        .load(16, 16, None);
+    let px = at(&r.capture().unwrap(), 8, 8);
+    assert!(near(px, [151, 100, 100], 3), "additive pass adds onto the layer: {px:?}");
+}
+
+#[test]
+fn layer_composites_hold_only_that_layer() {
+    // Layer 5 (red, left half) has an effect, so it gets its own composite; layer 6 on the right
+    // samples `_rt_imageLayerComposite_5_a` and must show red, not the green background below it.
+    let scene = ortho(
+        32,
+        16,
+        r#"{"id":1,"name":"BG","image":"models/bg.json","origin":"16 8 0","size":"32 16"},
+           {"id":5,"name":"A","image":"models/a.json","origin":"8 8 0","size":"16 16","effects":[{"file":"effects/copy/effect.json"}]},
+           {"id":6,"name":"B","image":"models/b.json","origin":"24 8 0","size":"16 16"}"#,
+    );
+    let copy_fs = "uniform sampler2D g_Texture0; varying vec2 v_TexCoord; void main() { gl_FragColor = texSample2D(g_Texture0, v_TexCoord); }";
+    let mut r = Pkg::new(&scene)
+        .layer("bg", "normal", solid(2, 2, [0, 200, 0, 255]))
+        .layer("a", "normal", solid(2, 2, [220, 0, 0, 255]))
+        .add("models/b.json", r#"{"material":"materials/b.json"}"#)
+        .add("materials/b.json", r#"{"passes":[{"shader":"img","textures":["_rt_imageLayerComposite_5_a"]}]}"#)
+        .add("effects/copy/effect.json", r#"{"passes":[{"material":"materials/copy.json"}]}"#)
+        .add("effects/copy/materials/copy.json", r#"{"passes":[{"shader":"copy"}]}"#)
+        .add("effects/copy/shaders/copy.vert", FX_VS)
+        .add("effects/copy/shaders/copy.frag", copy_fs)
+        .load(32, 16, None);
+    let img = r.capture().unwrap();
+    assert!(near(at(&img, 8, 8), [220, 0, 0], 3), "{:?}", at(&img, 8, 8));
+    assert!(near(at(&img, 24, 8), [220, 0, 0], 3), "B shows A's composite: {:?}", at(&img, 24, 8));
+}
+
+#[test]
+fn keyframes_keep_running_on_fields_a_script_does_not_touch() {
+    let scene = ortho(
+        64,
+        16,
+        r#"{"id":1,"name":"Dot","image":"models/dot.json","size":"16 16",
+            "angles":{"value":"0 0 0","script":"export function update(v) { thisLayer.alpha = 0.5; return v; }"},
+            "origin":{"value":"8 8 0","animation":{"c0":[{"frame":0,"value":8},{"frame":10,"value":56}],"options":{"fps":10,"length":10,"mode":"single"}}}}"#,
+    );
+    let mut r = Pkg::new(&scene).layer("dot", "translucent", solid(2, 2, [255, 255, 255, 255])).load(64, 16, None);
+    r.update(0.1, &FrameInputs::default());
+    r.update(0.9, &FrameInputs::default());
+    let img = r.capture().unwrap();
+    assert!(near(at(&img, 56, 8), [128, 128, 128], 3), "moved by keyframes, faded by the script: {:?}", at(&img, 56, 8));
+    assert!(near(at(&img, 8, 8), [0, 0, 0], 1));
+}
+
+/// A one-bone puppet: a 16×16 quad around the origin fully weighted to bone 0, and clip 7
+/// moving that bone from x=0 to x=`dx` over one second (held at the end).
+fn puppet_mdl(dx: f32) -> Vec<u8> {
+    let mut o = Vec::new();
+    let u = |o: &mut Vec<u8>, v: u32| o.extend(v.to_le_bytes());
+    let f = |o: &mut Vec<u8>, vs: &[f32]| vs.iter().for_each(|v| o.extend(v.to_le_bytes()));
+    let s = |o: &mut Vec<u8>, t: &str| {
+        o.extend(t.as_bytes());
+        o.push(0);
+    };
+    const FLAGS: u32 = 0x1 | 0x2 | 0x4 | 0x0080_0000 | 0x0100_0000 | 0x8;
+    s(&mut o, "MDLV0019");
+    for v in [FLAGS, 1, 1] {
+        u(&mut o, v);
+    }
+    s(&mut o, "materials/p.json");
+    u(&mut o, 0);
+    f(&mut o, &[-8.0, -8.0, 0.0, 8.0, 8.0, 0.0]);
+    u(&mut o, FLAGS);
+    u(&mut o, 4 * 80);
+    for (x, y, uu, vv) in [(-8.0, 8.0, 0.0, 0.0), (8.0, 8.0, 1.0, 0.0), (8.0, -8.0, 1.0, 1.0), (-8.0, -8.0, 0.0, 1.0)] {
+        f(&mut o, &[x, y, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0]);
+        for _ in 0..4 {
+            u(&mut o, 0);
+        }
+        f(&mut o, &[1.0, 0.0, 0.0, 0.0, uu, vv]);
+    }
+    u(&mut o, 12);
+    for i in [0u16, 1, 2, 0, 2, 3] {
+        o.extend(i.to_le_bytes());
+    }
+    let section = |o: &mut Vec<u8>, tag: &str| {
+        o.extend(tag.as_bytes());
+        o.push(0);
+        o.extend(0u32.to_le_bytes());
+        o.len() - 4
+    };
+    let close = |o: &mut Vec<u8>, at: usize| {
+        let end = o.len() as u32;
+        o[at..at + 4].copy_from_slice(&end.to_le_bytes());
+    };
+    let at = section(&mut o, "MDLS0001");
+    u(&mut o, 1);
+    s(&mut o, "root");
+    u(&mut o, 1);
+    u(&mut o, u32::MAX);
+    u(&mut o, 64);
+    f(&mut o, &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+    s(&mut o, "");
+    close(&mut o, at);
+    let at = section(&mut o, "MDLA0005");
+    for v in [1, 7, 0] {
+        u(&mut o, v);
+    }
+    s(&mut o, "Slide");
+    s(&mut o, "single");
+    f(&mut o, &[1.0]);
+    for v in [1, 0, 1, 0, 72] {
+        u(&mut o, v);
+    }
+    for x in [0.0, dx] {
+        f(&mut o, &[x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    }
+    u(&mut o, 0);
+    o.extend([0u8, 0]);
+    f(&mut o, &[0.0; 6]);
+    u(&mut o, 0);
+    close(&mut o, at);
+    o.push(0);
+    o
+}
+
+const SKIN_VS: &str = "
+// [COMBO] {\"combo\":\"SKINNING\",\"default\":0}
+// [COMBO] {\"combo\":\"BONECOUNT\",\"default\":1}
+uniform mat4 g_ModelViewProjectionMatrix;
+#if SKINNING
+uniform mat4x3 g_Bones[BONECOUNT];
+attribute uvec4 a_BlendIndices;
+attribute vec4 a_BlendWeights;
+#endif
+attribute vec3 a_Position;
+attribute vec2 a_TexCoord;
+varying vec2 v_TexCoord;
+void main() {
+    vec3 p = a_Position;
+#if SKINNING
+    p = mul(vec4(p, 1.0), g_Bones[a_BlendIndices.x] * a_BlendWeights.x);
+#endif
+    gl_Position = mul(vec4(p, 1.0), g_ModelViewProjectionMatrix);
+    v_TexCoord = a_TexCoord;
+}
+";
+
+#[test]
+fn skinned_puppet_follows_its_animation_layer() {
+    let scene = ortho(64, 16, r#"{"id":1,"name":"Puppet","image":"models/p.json","origin":"16 8 0","size":"16 16",
+        "animationlayers":[{"id":1,"name":"slide","animation":7,"rate":1,"blend":1,"visible":true}]}"#);
+    let mut r = Pkg::new(&scene)
+        .add("models/p.json", r#"{"material":"materials/p.json","puppet":"models/p.mdl"}"#)
+        .add("models/p.mdl", puppet_mdl(24.0))
+        .add("materials/p.json", r#"{"passes":[{"shader":"skin","textures":["p"]}]}"#)
+        .add("materials/p.tex", solid(2, 2, [255, 255, 255, 255]))
+        .add("shaders/skin.vert", SKIN_VS)
+        .add("shaders/skin.frag", FS)
+        .load(64, 16, None);
+    assert_eq!(r.report().skinned, 1, "{:?}", r.report());
+    let a = r.capture().unwrap();
+    assert!(at(&a, 16, 8)[0] > 250 && at(&a, 40, 8)[0] < 5, "rest: {:?} {:?}", at(&a, 16, 8), at(&a, 40, 8));
+    r.update(0.5, &FrameInputs::default());
+    let b = r.capture().unwrap();
+    assert!(at(&b, 28, 8)[0] > 250 && at(&b, 10, 8)[0] < 5, "halfway: {:?}", at(&b, 28, 8));
+    r.update(1.0, &FrameInputs::default());
+    let c = r.capture().unwrap();
+    assert!(at(&c, 40, 8)[0] > 250 && at(&c, 16, 8)[0] < 5, "end: {:?} {:?}", at(&c, 40, 8), at(&c, 16, 8));
+}
+
+/// A particle node at (8, 8) whose preset fires one 8-px white particle moving right at 40 px/s.
+fn particle_scene(renderer: &str) -> SceneRenderer {
+    let scene = ortho(64, 16, r#"{"id":3,"name":"P","particle":"particles/p.json","origin":"8 8 0"}"#);
+    let preset = format!(
+        r#"{{"material":"materials/spark.json","maxcount":4,
+            "emitter":[{{"name":"sphererandom","rate":0,"instantaneous":1,"distancemax":0}}],
+            "initializer":[{{"name":"lifetimerandom","min":30,"max":30}},{{"name":"sizerandom","min":8,"max":8}},
+                           {{"name":"velocityrandom","min":"40 0 0","max":"40 0 0"}}],
+            "operator":[{{"name":"movement"}}],
+            "renderer":[{renderer}]}}"#
+    );
+    Pkg::new(&scene)
+        .add("particles/p.json", preset)
+        .add("materials/spark.json", r#"{"passes":[{"shader":"genericparticle","blending":"translucent","textures":["spark"]}]}"#)
+        .add("materials/spark.tex", solid(2, 2, [255, 255, 255, 255]))
+        .load(64, 16, None)
+}
+
+fn lit(img: &Rgba, x: u32, y: u32) -> bool {
+    at(img, x, y)[0] > 128
+}
+
+#[test]
+fn built_in_particle_simulation_moves_particles_over_time() {
+    let mut r = particle_scene(r#"{"name":"sprite"}"#);
+    for _ in 0..10 {
+        r.update(0.1, &FrameInputs::default());
+    }
+    let img = r.capture().unwrap();
+    assert!(lit(&img, 48, 8), "particle travelled 40 px: {:?}", at(&img, 48, 8));
+    assert!(!lit(&img, 8, 8) && !lit(&img, 48, 2));
+}
+
+#[test]
+fn sprite_trails_stretch_along_travel() {
+    let mut r = particle_scene(r#"{"name":"spritetrail","length":0.5,"maxlength":100}"#);
+    for _ in 0..10 {
+        r.update(0.1, &FrameInputs::default());
+    }
+    let img = r.capture().unwrap();
+    // 20 px long along x, 8 px tall
+    assert!(lit(&img, 48 - 8, 8) && lit(&img, 48 + 8, 8), "{:?} {:?}", at(&img, 40, 8), at(&img, 56, 8));
+    assert!(!lit(&img, 48, 8 - 6) && !lit(&img, 48 - 14, 8));
+}
+
+#[test]
+fn rope_trails_draw_strips_behind_particles() {
+    let mut r = particle_scene(r#"{"name":"ropetrail","length":0.5,"segments":5}"#);
+    for _ in 0..10 {
+        r.update(0.1, &FrameInputs::default());
+    }
+    let img = r.capture().unwrap();
+    // head at 48; the strip trails back about 20 px, fading towards its tail, and nothing is
+    // drawn ahead of the particle or off the strip
+    let (near, far) = (at(&img, 40, 8)[0], at(&img, 34, 8)[0]);
+    assert!(near > 60 && far > 15 && near > far, "{near} {far}");
+    assert!(at(&img, 56, 8)[0] < 5 && at(&img, 40, 2)[0] < 5);
+}
+
+/// Encodes `frames` solid BGRA colours (64×64, 30 fps) to an H.264 MP4 with Media Foundation.
+/// `None` when this machine has no H.264 encoder.
+fn write_test_mp4(path: &std::path::Path, frames: &[[u8; 4]]) -> Option<()> {
+    use windows::Win32::Media::MediaFoundation::*;
+    const W: u32 = 64;
+    const H: u32 = 64;
+    let fps: u64 = 30;
+    // SAFETY: Media Foundation calls on objects created here; the sample buffer is locked only
+    // while we fill exactly its length.
+    unsafe {
+        MFStartup(MF_VERSION, MFSTARTUP_LITE).ok()?;
+        let url = windows::core::HSTRING::from(path.as_os_str());
+        let writer = MFCreateSinkWriterFromURL(&url, None, None).ok()?;
+        let video = |sub: &windows::core::GUID| -> Option<IMFMediaType> {
+            let t = MFCreateMediaType().ok()?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ok()?;
+            t.SetGUID(&MF_MT_SUBTYPE, sub).ok()?;
+            t.SetUINT64(&MF_MT_FRAME_SIZE, (u64::from(W) << 32) | u64::from(H)).ok()?;
+            t.SetUINT64(&MF_MT_FRAME_RATE, (fps << 32) | 1).ok()?;
+            t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1).ok()?;
+            t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32).ok()?;
+            Some(t)
+        };
+        let out = video(&MFVideoFormat_H264)?;
+        out.SetUINT32(&MF_MT_AVG_BITRATE, 400_000).ok()?;
+        let stream = writer.AddStream(&out).ok()?;
+        writer.SetInputMediaType(stream, &video(&MFVideoFormat_RGB32)?, None).ok()?;
+        writer.BeginWriting().ok()?;
+        let frame_100ns = 10_000_000 / fps as i64;
+        for (i, c) in frames.iter().enumerate() {
+            let len = W * H * 4;
+            let buf = MFCreateMemoryBuffer(len).ok()?;
+            let mut ptr = std::ptr::null_mut();
+            buf.Lock(&mut ptr, None, None).ok()?;
+            std::slice::from_raw_parts_mut(ptr, len as usize).copy_from_slice(&c.repeat((W * H) as usize));
+            buf.Unlock().ok()?;
+            buf.SetCurrentLength(len).ok()?;
+            let sample = MFCreateSample().ok()?;
+            sample.AddBuffer(&buf).ok()?;
+            sample.SetSampleTime(i as i64 * frame_100ns).ok()?;
+            sample.SetSampleDuration(frame_100ns).ok()?;
+            writer.WriteSample(stream, &sample).ok()?;
+        }
+        writer.Finalize().ok()?;
+    }
+    Some(())
+}
+
+#[test]
+fn video_textures_play_loop_and_pause_with_the_scene() {
+    let dir = std::env::temp_dir().join(format!("wf-render-video-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("clip.mp4");
+    // half a second of teal, then half a second of amber (BGRA)
+    let mut frames = vec![[200u8, 180, 0, 255]; 15];
+    frames.extend(vec![[0u8, 150, 240, 255]; 15]);
+    let made = write_test_mp4(&path, &frames).is_some();
+    eprintln!("test clip encoded here: {made}");
+    let mp4 = if made {
+        std::fs::read(&path).unwrap()
+    } else {
+        // no H.264 encoder here: fall back to a local workshop video, read-only
+        let fallback = std::path::Path::new(r"B:\Games\Steam\steamapps\workshop\content\431960\3720719051\Mijn video.mp4");
+        match std::fs::read(fallback) {
+            Ok(b) => b,
+            Err(_) => {
+                eprintln!("no H.264 encoder and no fallback video; skipping");
+                return;
+            }
+        }
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    let scene = ortho(20, 20, r#"{"id":61,"name":"Screen","image":"models/screen.json","origin":"10 10 0","size":"20 20"}"#);
+    let mut r = Pkg::new(&scene)
+        .add("models/screen.json", r#"{"material":"materials/screen.json"}"#)
+        .add("materials/screen.json", r#"{"passes":[{"shader":"img","textures":["screen"]}]}"#)
+        .add("materials/screen.tex", tex(64, 64, &mp4, &[]))
+        .load(20, 20, None);
+    assert_eq!(r.report().videos, 1, "{:?}", r.report());
+    let first = r.capture().unwrap();
+    r.update(0.7, &FrameInputs::default());
+    let later = r.capture().unwrap();
+    assert!(compare(&first, &later).unwrap().mae > 10.0, "the picture changes as the video plays");
+    r.pause(true);
+    r.update(0.3, &FrameInputs::default());
+    assert_eq!(r.capture().unwrap(), later, "paused scenes hold the video frame");
+    if made {
+        let (teal, amber) = (at(&first, 10, 10), at(&later, 10, 10));
+        assert!(teal[1] > 140 && teal[2] > 150 && teal[0] < 60, "teal: {teal:?}");
+        assert!(amber[0] > 200 && amber[1] > 110 && amber[2] < 60, "amber: {amber:?}");
+        r.pause(false);
+        r.update(0.5, &FrameInputs::default());
+        let looped = at(&r.capture().unwrap(), 10, 10);
+        assert!(looped[2] > 150 && looped[0] < 60, "looped back to teal: {looped:?}");
+    }
+}
+
+#[test]
+fn refracting_particles_bend_the_frame_instead_of_painting_their_mask() {
+    // left half teal, right half plum; one 20-px refracting particle at the seam
+    let mut px = Vec::new();
+    for _ in 0..2 {
+        for x in 0..40 {
+            px.extend(if x < 20 { [0, 140, 140, 255] } else { [150, 40, 120, 255] });
+        }
+    }
+    let scene = ortho(
+        40,
+        20,
+        r#"{"id":71,"name":"Back","image":"models/back.json","origin":"20 10 0","size":"40 20"},
+           {"id":72,"name":"Lens","particle":"particles/lens.json","origin":"20 10 0"}"#,
+    );
+    let lens = r#"{"material":"materials/lens.json","maxcount":1,
+        "emitter":[{"name":"sphererandom","rate":0,"instantaneous":1,"distancemax":0}],
+        "initializer":[{"name":"lifetimerandom","min":50,"max":50},{"name":"sizerandom","min":20,"max":20}]}"#;
+    let material = |amount: f32| {
+        format!(r#"{{"passes":[{{"shader":"genericparticle","blending":"translucent","combos":{{"REFRACT":1}},
+            "constantshadervalues":{{"ui_editor_properties_refract_amount":{amount}}},"textures":["mask","bend"]}}]}}"#)
+    };
+    let build = |amount: f32| {
+        let mut r = Pkg::new(&scene)
+            .layer("back", "normal", tex(40, 2, &px, &[]))
+            .add("particles/lens.json", lens)
+            .add("materials/lens.json", material(amount))
+            .add("materials/mask.tex", solid(2, 2, [255, 255, 255, 255]))
+            // normal pointing +x: samples land to the right of where they are drawn
+            .add("materials/bend.tex", solid(2, 2, [255, 128, 128, 255]))
+            .load(40, 20, None);
+        r.update(0.05, &FrameInputs::default());
+        r.capture().unwrap()
+    };
+    let still = build(0.0);
+    assert!(near(at(&still, 17, 10), [0, 140, 140], 4), "no bend: the frame shows through, not white: {:?}", at(&still, 17, 10));
+    let bent = build(0.2);
+    // 3 px left of the seam now reads from the right (plum) half
+    assert!(near(at(&bent, 17, 10), [150, 40, 120], 6), "bent: {:?}", at(&bent, 17, 10));
+    assert!(near(at(&bent, 3, 10), [0, 140, 140], 4), "outside the particle nothing moves");
 }

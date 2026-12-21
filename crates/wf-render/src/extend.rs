@@ -1,9 +1,10 @@
 //! Plug-in points for simulation crates that live outside the renderer.
 //!
-//! * Particles: a [`ParticleSimulator`] turns a particle node into [`ParticleInstance`]s each
-//!   frame; the renderer draws them as camera-facing quads with the system's material texture.
+//! * Particles: the renderer runs `wf-particles` itself (children, sprite trails, ropes). An app
+//!   can replace that with its own [`ParticleSimulator`], which turns a particle node into
+//!   [`ParticleInstance`]s each frame, drawn as quads with the root system's material.
 //! * Puppets / 3D models: a [`Poser`] fills a bone palette (row-major 4×3 per bone) for a model;
-//!   without one, meshes draw in their rest pose.
+//!   without one, the built-in `wf-puppet` player animates them from the scene's animation layers.
 
 /// One particle as the renderer draws it (48 bytes, instance stream).
 #[repr(C)]
@@ -17,7 +18,8 @@ pub struct ParticleInstance {
     pub rotation: f32,
     /// Sprite-sheet frame (fractional frames are floored).
     pub frame: f32,
-    pub _pad: [f32; 2],
+    /// Sprite trails: (angle of travel in the view plane, length); zero length = plain sprite.
+    pub stretch: [f32; 2],
     /// Straight RGBA.
     pub color: [f32; 4],
 }
@@ -34,6 +36,8 @@ pub struct ParticleRequest<'a> {
     pub time: f32,
     pub dt: f32,
     pub user: &'a wf_scene::UserValues,
+    /// Audio spectrum (64 left then 64 right bins) for audio-reactive systems.
+    pub audio: &'a [f32; 128],
 }
 
 pub trait ParticleSimulator {

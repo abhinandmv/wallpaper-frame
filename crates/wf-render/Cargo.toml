@@ -21,9 +21,14 @@ windows = { workspace = true, features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_SystemInformation",
+    "Win32_System_Variant",
+    "Win32_Media_MediaFoundation",
+    "Win32_UI_Shell",
 ] }
 wf-pkg = { path = "../wf-pkg" }
 wf-scene = { path = "../wf-scene" }
 wf-shader = { path = "../wf-shader" }
 wf-script = { path = "../wf-script" }
 wf-library = { path = "../wf-library" }
+wf-particles = { path = "../wf-particles" }
+wf-puppet = { path = "../wf-puppet" }
