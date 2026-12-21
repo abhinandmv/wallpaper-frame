@@ -585,3 +585,27 @@ export function update() {
     let ch = h.drain_layer_changes();
     assert!(ch["Clip"].playing, "the script restarted it");
 }
+
+#[test]
+fn layers_with_the_same_name_stay_separate_when_keyed() {
+    let mut h = new_host();
+    // three layers named "Clock" (two keyed by node id) and a parent shared by name
+    h.register_layer(&LayerState { key: "322".into(), origin: [10.0, 0.0, 0.0], ..named("Clock") });
+    h.register_layer(&LayerState { key: "1480".into(), origin: [20.0, 0.0, 0.0], scale: [0.25; 3], parent: Some("1434".into()), ..named("Clock") });
+    h.register_layer(&LayerState { key: "1434".into(), origin: [300.0, 0.0, 0.0], ..named("D a y") });
+    let shrink = "export function update(v) { thisLayer.scale = new Vec3(0.5, 0.5, 0.5); return v; }";
+    h.add_script("1480", "angles", shrink, Value::Null, None).unwrap();
+    // by name, scripts find the first "Clock"; its parent resolves through the key
+    let probe = r#"export function update() {
+        const c = thisScene.getLayer('Clock');
+        const p = thisScene.getLayer('1480').getParent();
+        return `${c.origin.x} ${p ? p.name : 'none'} ${thisScene.getLayerCount()}`;
+    }"#;
+    let id = h.add_script("1434", "text", probe, Value::Text(String::new()), None).unwrap();
+    h.update(&tick(0.1, 0.1));
+    assert_eq!(string_of(&h, id), "10 D a y 3");
+    let ch = h.drain_layer_changes();
+    assert_eq!(ch.keys().collect::<Vec<_>>(), ["1480"], "only the scripted Clock changed");
+    assert_eq!((ch["1480"].name.as_str(), ch["1480"].scale), ("Clock", [0.5; 3]));
+    assert_eq!(ch["1480"].origin, [20.0, 0.0, 0.0], "its own origin, not the other Clock's");
+}

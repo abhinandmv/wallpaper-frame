@@ -8,7 +8,8 @@
 
   const S = {
     scripts: new Map(),   // id -> { id, entry, prop, ns, overrides, props, kinds, bindings, disabled }
-    layers: new Map(),    // name -> { state, initial, proxy, anim, animProxy, effectProxies }
+    layers: new Map(),    // key -> { state, initial, proxy, anim, animProxy, effectProxies }
+    byName: new Map(),    // name -> key of the first layer registered with that name
     order: [],
     dirty: new Set(),
     timers: new Map(),
@@ -166,7 +167,14 @@
     textureFrame: 0, textureFrameCount: 0, textureDuration: 0, effects: {},
   };
   const VEC_FIELDS = { origin: 3, scale: 3, angles: 3, size: 2, parallaxDepth: 2, color: 3 };
-  const markDirty = (e) => S.dirty.add(e.state.name);
+  const markDirty = (e) => S.dirty.add(e.state.key);
+  // Layers are stored by a unique key (the host's node id, or the name when it gives none);
+  // names may repeat, and a name lookup finds the first layer registered with it.
+  const byKeyOrName = (k) => {
+    if (k === null || k === undefined) return undefined;
+    const s = String(k);
+    return S.layers.get(s) || S.layers.get(S.byName.get(s));
+  };
 
   class Layer {
     constructor(entry) { Object.defineProperty(this, '_e', { value: entry }); }
@@ -181,7 +189,7 @@
     getEffect(name) { return effectProxy(this._e, String(name)); }
     getAnimationLayer(key) { return animationLayerStub(this._e, key); }
     getAnimationLayerCount() { return 0; }
-    getParent() { const p = this._e.state.parent && S.layers.get(this._e.state.parent); return p ? proxyOf(p) : null; }
+    getParent() { const p = byKeyOrName(this._e.state.parent); return p ? proxyOf(p) : null; }
     getTransformMatrix() { return worldMatrix(this._e); }
     // Sound and video layers.
     play() { this._e.state.playing = true; markDirty(this._e); }
@@ -211,11 +219,13 @@
   function addLayer(state) {
     const s = Object.assign({}, DEFAULT_LAYER, state);
     s.effects = Object.assign({}, s.effects);
-    const e = S.layers.get(s.name);
+    s.key = String(s.key || s.name);
+    const e = S.layers.get(s.key);
     if (e) { Object.assign(e.state, s); return e; }
     const entry = { state: s, initial: JSON.parse(JSON.stringify(s)) };
-    S.layers.set(s.name, entry);
-    S.order.push(s.name);
+    S.layers.set(s.key, entry);
+    S.order.push(s.key);
+    if (!S.byName.has(s.name)) S.byName.set(s.name, s.key);
     return entry;
   }
 
@@ -315,10 +325,10 @@
   }
   function worldMatrix(e) {
     let m = localMatrix(e.state);
-    let p = e.state.parent && S.layers.get(e.state.parent);
+    let p = byKeyOrName(e.state.parent);
     for (let depth = 0; p && depth < 64; depth++) {
       m = mul(localMatrix(p.state), m);
-      p = p.state.parent && S.layers.get(p.state.parent);
+      p = byKeyOrName(p.state.parent);
     }
     return { m, translation: () => new Vec3(m[12], m[13], m[14]) };
   }
@@ -330,7 +340,7 @@
     for (const [f, n] of Object.entries(VEC_FIELDS)) o[f] = new (n === 2 ? Vec2 : Vec3)(...s[f]);
     return o;
   };
-  const entryOf = (key) => (key instanceof Layer ? key._e : S.layers.get(typeof key === 'number' ? S.order[key] : String(key)));
+  const entryOf = (key) => (key instanceof Layer ? key._e : typeof key === 'number' ? S.layers.get(S.order[key]) : byKeyOrName(key));
   let spawned = 0;
   const thisScene = Object.freeze({
     getLayer(key) { const e = entryOf(key); return e && !e.state.destroyed ? proxyOf(e) : null; },
@@ -338,7 +348,7 @@
     getInitialLayerConfig(key) { return thisScene.getInitialLayer(key); },
     enumerateLayers() { return S.order.map((n) => S.layers.get(n)).filter((e) => !e.state.destroyed).map(proxyOf); },
     getLayerCount() { return S.order.length; },
-    getLayerIndex(key) { const e = entryOf(key); return e ? S.order.indexOf(e.state.name) : -1; },
+    getLayerIndex(key) { const e = entryOf(key); return e ? S.order.indexOf(e.state.key) : -1; },
     // The host spawns the asset when it sees a change with `createdFrom` set.
     createLayer(asset) {
       const config = typeof asset === 'string' ? { image: asset } : Object.assign({}, asset);
@@ -357,8 +367,8 @@
       const e = entryOf(key);
       if (!e) return;
       const i = Math.max(0, Math.min(S.order.length - 1, Math.floor(+index || 0)));
-      S.order.splice(S.order.indexOf(e.state.name), 1);
-      S.order.splice(i, 0, e.state.name);
+      S.order.splice(S.order.indexOf(e.state.key), 1);
+      S.order.splice(i, 0, e.state.key);
       e.state.sortIndex = i;
       markDirty(e);
     },
@@ -505,7 +515,7 @@
     },
     addLayer(json) { addLayer(JSON.parse(json)); },
     prepare(id, layer, prop, overridesJson) {
-      const entry = S.layers.get(layer) || addLayer({ name: layer });
+      const entry = byKeyOrName(layer) || addLayer({ name: layer });
       const rec = { id, entry, prop, ns: null, overrides: JSON.parse(overridesJson || 'null') || {}, props: null, kinds: {}, bindings: {}, disabled: false };
       S.scripts.set(id, rec);
       enter(rec);
@@ -595,7 +605,7 @@
     storage() { return JSON.stringify(S.storage); },
     // Ended callbacks run as due-now timers, so they get the same budget and fault handling.
     videoProgress(name, position, duration, playing) {
-      const e = S.layers.get(name);
+      const e = byKeyOrName(name);
       if (e) {
         e.videoPosition = position;
         e.videoDuration = duration;
@@ -603,7 +613,7 @@
       }
     },
     videoEnded(name) {
-      const e = S.layers.get(name);
+      const e = byKeyOrName(name);
       for (const { owner, cb } of (e && e.ended) || []) {
         const prev = S.current;
         S.current = owner;

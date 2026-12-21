@@ -126,6 +126,8 @@ pub struct Frame<'a> {
     pub canvas: &'a Tex,
     /// Effect layers' latest results by node id.
     pub composites: &'a std::collections::HashMap<i64, Tex>,
+    /// Read for a layer composite that does not exist yet.
+    pub transparent: &'a GpuTexture,
     pub frame_copy: &'a Tex,
     pub copy_dirty: &'a Cell<bool>,
     pub white: &'a GpuTexture,
@@ -181,11 +183,14 @@ pub struct DrawArgs<'a> {
     pub instances: Option<(&'a ID3D11Buffer, u32)>,
     /// Extra values by uniform name (bloom parameters, particle sheet, ...).
     pub extra: &'a [(&'a str, Vec<f32>)],
+    /// The node whose effects are drawing: its own `_rt_imageLayerComposite_<id>_*` is the
+    /// layer as drawn so far (`previous`), not a stored result.
+    pub own_layer: Option<i64>,
 }
 
 impl Default for DrawArgs<'_> {
     fn default() -> Self {
-        DrawArgs { model: Mat4::IDENTITY, mvp: None, layer: None, previous: None, named: &[], sprite: None, bones: &[], instances: None, extra: &[] }
+        DrawArgs { model: Mat4::IDENTITY, mvp: None, layer: None, previous: None, named: &[], sprite: None, bones: &[], instances: None, extra: &[], own_layer: None }
     }
 }
 
@@ -212,14 +217,17 @@ fn resolve<'a>(r: Option<&'a TexRef>, slot: usize, f: &'a Frame, a: &'a DrawArgs
             if let Some((_, t)) = a.named.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
                 return Some(target(t));
             }
-            if let Some(rest) = name.strip_prefix("_rt_imageLayerComposite_") {
-                let id: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
-                if let Some(t) = id.parse().ok().and_then(|id: i64| f.composites.get(&id)) {
-                    return Some(target(t));
+            if let Some(id) = composite_id(name) {
+                if a.own_layer == Some(id) {
+                    return a.previous.map(target);
                 }
+                // a layer's own result only; before it was ever drawn, nothing (not the frame)
+                return Some(match f.composites.get(&id) {
+                    Some(t) => target(t),
+                    None => Bound { srv: f.transparent.srv(0), res: [1.0; 4], clamp: true, nearest: false, mips: 1.0 },
+                });
             }
-            // a layer without its own composite (no effects) reads the frame so far
-            let frame = ["_rt_FullFrameBuffer", "_rt_MipMappedFrameBuffer", "_rt_imageLayerComposite", "_rt_Default"];
+            let frame = ["_rt_FullFrameBuffer", "_rt_MipMappedFrameBuffer", "_rt_Default"];
             if frame.iter().any(|p| name.starts_with(p)) {
                 // the canvas is never sampled while bound: draws read a copy refreshed on demand
                 let _ = out_is_canvas;
@@ -231,6 +239,13 @@ fn resolve<'a>(r: Option<&'a TexRef>, slot: usize, f: &'a Frame, a: &'a DrawArgs
         None if slot == 0 => a.previous.map(target),
         None => None,
     }
+}
+
+/// The node id in `_rt_imageLayerComposite_<id>_<a|b>`.
+pub fn composite_id(name: &str) -> Option<i64> {
+    let rest = name.strip_prefix("_rt_imageLayerComposite_")?;
+    let id: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
+    id.parse().ok()
 }
 
 fn floats_of(v: &serde_json::Value) -> Vec<f32> {

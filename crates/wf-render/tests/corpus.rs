@@ -46,7 +46,12 @@ fn corpus_scenes_load_and_render() {
     let mut causes: std::collections::BTreeMap<String, usize> = Default::default();
     let mut warn_kinds: std::collections::BTreeMap<String, usize> = Default::default();
     let mut warnings = 0;
+    // WF_CORPUS_PAUSE_MS spaces scenes out to keep the GPU load light (e.g. while gaming)
+    let pause = std::env::var("WF_CORPUS_PAUSE_MS").ok().and_then(|v| v.parse().ok()).map(std::time::Duration::from_millis);
     for f in &folders {
+        if let Some(p) = pause {
+            std::thread::sleep(p);
+        }
         let id = f.file_name().unwrap().to_string_lossy().into_owned();
         let opts = LoadOptions { width: 1280, height: 720, ..Default::default() };
         let t0 = Instant::now();

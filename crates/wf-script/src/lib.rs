@@ -90,6 +90,10 @@ impl Value {
 #[serde(rename_all = "camelCase", default)]
 pub struct LayerState {
     pub name: String,
+    /// Unique key for this layer (e.g. the scene node id). Empty means the name, which only works
+    /// when names are unique; names may repeat once keys are given. Scripts still find layers by
+    /// name (`thisScene.getLayer(name)` returns the first registered with it).
+    pub key: String,
     pub origin: [f64; 3],
     pub scale: [f64; 3],
     pub angles: [f64; 3],
@@ -103,7 +107,7 @@ pub struct LayerState {
     pub alignment: String,
     pub horizontal_align: String,
     pub vertical_align: String,
-    /// Parent layer name, for `getParent()` and world transforms.
+    /// Parent layer key (or name), for `getParent()` and world transforms.
     pub parent: Option<String>,
     /// Sound/video playback state set by `play()` / `pause()` / `stop()`.
     pub playing: bool,
@@ -132,6 +136,7 @@ impl Default for LayerState {
     fn default() -> Self {
         Self {
             name: String::new(),
+            key: String::new(),
             origin: [0.0; 3],
             scale: [1.0; 3],
             angles: [0.0; 3],
@@ -356,7 +361,8 @@ impl ScriptHost {
         self.call_logged("addLayer", (json,));
     }
 
-    /// Compiles `source`, runs its top level and `init(value)`. `script_properties` is the scene's
+    /// Compiles `source`, runs its top level and `init(value)`. `layer` is the layer's key (or its
+    /// name when it was registered without one). `script_properties` is the scene's
     /// `scriptproperties` object (plain values or `{ "user": name, "value": v }` bindings).
     /// On any error the script is dropped and the message returned.
     pub fn add_script(
@@ -477,11 +483,12 @@ impl ScriptHost {
         self.broadcast(&targets, "applyUserProperties", &unwrapped);
     }
 
-    /// Layers scripts changed since the last drain, keyed by name, with their full current state.
+    /// Layers scripts changed since the last drain, by key (the name for layers registered
+    /// without a key), with their full current state.
     pub fn drain_layer_changes(&mut self) -> BTreeMap<String, LayerState> {
         let json = self.call_logged("drain", ()).unwrap_or_default();
         let layers: Vec<LayerState> = serde_json::from_str(&json).unwrap_or_default();
-        layers.into_iter().map(|l| (l.name.clone(), l)).collect()
+        layers.into_iter().map(|l| (if l.key.is_empty() { l.name.clone() } else { l.key.clone() }, l)).collect()
     }
 
     /// A video layer reached its end: callbacks from `getVideoTexture().addEndedCallback` run on the next update.

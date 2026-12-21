@@ -969,3 +969,96 @@ fn scripts_set_video_rate_and_loop_and_read_its_progress() {
     let px = at(&r.capture().unwrap(), 10, 10);
     assert!(px[2] > 20 && px[2] < 110, "faded by progress: {px:?}");
 }
+
+/// A pass-through effect: `effects/copy/...` copies `previous`.
+fn with_copy_effect(p: Pkg) -> Pkg {
+    let copy_fs = "uniform sampler2D g_Texture0; varying vec2 v_TexCoord; void main() { gl_FragColor = texSample2D(g_Texture0, v_TexCoord); }";
+    p.add("effects/copy/effect.json", r#"{"passes":[{"material":"materials/copy.json"}]}"#)
+        .add("effects/copy/materials/copy.json", r#"{"passes":[{"shader":"copy"}]}"#)
+        .add("effects/copy/shaders/copy.vert", FX_VS)
+        .add("effects/copy/shaders/copy.frag", copy_fs)
+}
+
+#[test]
+fn hidden_layers_still_feed_the_composites_other_layers_read() {
+    // the mask layer (12) is hidden, as masks usually are; the visible layer reads its composite
+    let scene = ortho(
+        32,
+        16,
+        r#"{"id":11,"name":"Back","image":"models/back.json","origin":"16 8 0","size":"32 16"},
+           {"id":12,"name":"Mask","image":"models/mask.json","origin":"8 8 0","size":"16 16","visible":false,"effects":[{"file":"effects/copy/effect.json"}]},
+           {"id":13,"name":"Reader","image":"models/reader.json","origin":"24 8 0","size":"16 16"}"#,
+    );
+    let mut r = with_copy_effect(Pkg::new(&scene))
+        .layer("back", "normal", solid(2, 2, [0, 160, 0, 255]))
+        .layer("mask", "normal", solid(2, 2, [40, 90, 230, 255]))
+        .add("models/reader.json", r#"{"material":"materials/reader.json"}"#)
+        .add("materials/reader.json", r#"{"passes":[{"shader":"img","textures":["_rt_imageLayerComposite_12_a"]}]}"#)
+        .load(32, 16, None);
+    let img = r.capture().unwrap();
+    assert!(near(at(&img, 8, 8), [0, 160, 0], 3), "the mask itself stays hidden: {:?}", at(&img, 8, 8));
+    assert!(near(at(&img, 24, 8), [40, 90, 230], 3), "the reader shows the hidden mask, not the frame: {:?}", at(&img, 24, 8));
+}
+
+#[test]
+fn composites_that_do_not_exist_read_as_nothing_not_the_frame() {
+    // an opaque reader of a composite nobody produces shows black, not the green frame below it
+    let scene = ortho(16, 16, r#"{"id":21,"name":"Back","image":"models/back.json","origin":"8 8 0","size":"16 16"},
+        {"id":22,"name":"Reader","image":"models/reader.json","origin":"8 8 0","size":"8 8"}"#);
+    let mut r = Pkg::new(&scene)
+        .layer("back", "normal", solid(2, 2, [0, 160, 0, 255]))
+        .add("models/reader.json", r#"{"material":"materials/reader.json"}"#)
+        .add("materials/reader.json", r#"{"passes":[{"shader":"img","blending":"normal","textures":["_rt_imageLayerComposite_999_a"]}]}"#)
+        .load(16, 16, None);
+    let img = r.capture().unwrap();
+    assert!(near(at(&img, 8, 8), [0, 0, 0], 2), "{:?}", at(&img, 8, 8));
+    assert!(near(at(&img, 1, 1), [0, 160, 0], 3));
+}
+
+#[test]
+fn zero_sized_layers_draw_nothing() {
+    // script-controller layers are authored at 0×0 and must not fill the screen
+    let scene = ortho(16, 16, r#"{"id":31,"name":"Back","image":"models/back.json","origin":"8 8 0","size":"16 16"},
+        {"id":32,"name":"Controller","image":"models/ctl.json","origin":"8 8 0","size":"0 0","scale":"1.4 1.4 1.4"}"#);
+    let mut r = Pkg::new(&scene)
+        .layer("back", "normal", solid(2, 2, [0, 160, 0, 255]))
+        .layer("ctl", "normal", solid(2, 2, [255, 255, 255, 255]))
+        .load(16, 16, None);
+    let img = r.capture().unwrap();
+    assert!(near(at(&img, 8, 8), [0, 160, 0], 3) && near(at(&img, 1, 1), [0, 160, 0], 3), "{:?}", at(&img, 8, 8));
+}
+
+#[test]
+fn scripts_move_only_their_own_layer_when_names_repeat() {
+    // two layers named "Twin"; a script on the second moves it, the first stays where it is
+    let script = "export function update(v) { thisLayer.origin = new Vec3(40, 8, 0); return v; }";
+    let scene = ortho(64, 16, &format!(
+        r#"{{"id":41,"name":"Twin","image":"models/red.json","origin":"8 8 0","size":"8 8"}},
+           {{"id":42,"name":"Twin","image":"models/blue.json","origin":"56 8 0","size":"8 8","angles":{{"value":"0 0 0","script":{}}}}}"#,
+        serde_json::to_string(script).unwrap()
+    ));
+    let mut r = Pkg::new(&scene)
+        .layer("red", "normal", solid(2, 2, [220, 30, 30, 255]))
+        .layer("blue", "normal", solid(2, 2, [30, 30, 220, 255]))
+        .load(64, 16, None);
+    r.update(0.1, &FrameInputs::default());
+    let img = r.capture().unwrap();
+    assert!(near(at(&img, 8, 8), [220, 30, 30], 3), "the other Twin did not move: {:?}", at(&img, 8, 8));
+    assert!(near(at(&img, 40, 8), [30, 30, 220], 3), "the scripted Twin moved: {:?}", at(&img, 40, 8));
+    assert!(near(at(&img, 56, 8), [0, 0, 0], 1));
+}
+
+#[test]
+fn a_layers_own_composite_name_means_its_image_so_far() {
+    // a post-process layer's effect reads `_rt_imageLayerComposite_<its own id>_b`: that is the
+    // layer itself, not a stored result from before the scene was drawn
+    let scene = ortho(16, 16, r#"{"id":51,"name":"Back","image":"models/back.json","origin":"8 8 0","size":"16 16"},
+        {"id":52,"name":"Post","image":"models/post.json","origin":"8 8 0","size":"16 16",
+         "effects":[{"file":"effects/copy/effect.json","passes":[{"textures":["_rt_imageLayerComposite_52_b"]}]}]}"#);
+    let mut r = with_copy_effect(Pkg::new(&scene))
+        .layer("back", "normal", solid(2, 2, [0, 160, 0, 255]))
+        .layer("post", "normal", solid(2, 2, [200, 120, 0, 255]))
+        .load(16, 16, None);
+    let img = r.capture().unwrap();
+    assert!(near(at(&img, 8, 8), [200, 120, 0], 3), "{:?}", at(&img, 8, 8));
+}

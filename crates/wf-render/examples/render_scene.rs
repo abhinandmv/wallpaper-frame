@@ -2,6 +2,8 @@
 //!
 //! `cargo run -p wf-render --example render_scene -- <wallpaper folder|scene.pkg> <out.png> [width height] [seconds] [frames]`
 //! With several frames, `out.png` becomes `out-0.png`, `out-1.png`, ... spaced 1/30 s apart.
+//! Further `key=value` arguments set wallpaper settings (values parse as JSON, else text);
+//!
 
 use std::time::Instant;
 use wf_render::{FrameInputs, LoadOptions, SceneRenderer};
@@ -17,7 +19,13 @@ fn main() {
     let (seconds, frames) = (num(4, 0.0), num(5, 1.0) as usize);
     let (device, _) = wf_render::create_device().expect("Direct3D 11 device");
     let t = Instant::now();
-    let mut r = match SceneRenderer::load(&device, args[0].as_ref(), LoadOptions { width: w, height: h, ..Default::default() }) {
+    let mut user = wf_library::Manifest::load(args[0].as_ref()).map(|m| wf_scene::UserValues::from_manifest(&m)).unwrap_or_default();
+    for kv in args.iter().skip(6) {
+        let Some((k, v)) = kv.split_once('=') else { continue };
+        user.set(k, serde_json::from_str(v).unwrap_or_else(|_| serde_json::Value::String(v.into())));
+    }
+    let opts = LoadOptions { width: w, height: h, user_values: Some(user), ..Default::default() };
+    let mut r = match SceneRenderer::load(&device, args[0].as_ref(), opts) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("load failed: {e}");

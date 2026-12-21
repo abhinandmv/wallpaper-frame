@@ -555,6 +555,11 @@ pub struct SceneRenderer {
     videos: Vec<crate::video::VideoPlayer>,
     /// Each effect layer's latest result, by node id.
     composites: HashMap<i64, Tex>,
+    /// Node ids whose composite some pass reads (`_rt_imageLayerComposite_<id>_*`): rendered every
+    /// frame before the scene, even when the layer itself is hidden (masks often are).
+    composite_sources: Vec<i64>,
+    /// What a composite reads before its layer has ever been drawn.
+    transparent: GpuTexture,
     blit: Option<Pass>,
     bloom: Option<[Pass; 4]>,
     canvas: Option<Canvas>,
@@ -577,6 +582,11 @@ pub struct SceneRenderer {
     frames: u64,
     /// eye, center, up set by scripts (`thisScene.setCameraTransforms`).
     camera_override: Option<[[f32; 3]; 3]>,
+}
+
+/// The key a node's layer has in the script host (its id; names may repeat).
+fn script_key(id: i64) -> String {
+    id.to_string()
 }
 
 fn vec3(v: &Json, fill: [f32; 3]) -> [f32; 3] {
@@ -659,6 +669,8 @@ impl SceneRenderer {
             compose: None,
             compose_modes: HashMap::new(),
             composites: HashMap::new(),
+            composite_sources: Vec::new(),
+            transparent: GpuTexture::from_rgba(device, 1, 1, &[0; 4])?,
             videos: Vec::new(),
             blit: None,
             bloom: None,
@@ -768,8 +780,41 @@ impl SceneRenderer {
             }
         }
         self.load_scripts(&nodes);
+        self.composite_sources = self.find_composite_sources();
         self.report.programs_compiled = self.programs.compiled;
         Ok(())
+    }
+
+    /// Node ids named by `_rt_imageLayerComposite_<id>_*` in any pass's textures or binds.
+    fn find_composite_sources(&self) -> Vec<i64> {
+        fn targets(p: &Pass) -> impl Iterator<Item = &str> {
+            p.textures.iter().flatten().filter_map(|t| match t {
+                TexRef::Target(n) => Some(n.as_str()),
+                TexRef::Asset(_) => None,
+            })
+        }
+        let mut ids: Vec<i64> = Vec::new();
+        for d in &self.drawables {
+            let mut names: Vec<&str> = Vec::new();
+            if let Some(b) = &d.base {
+                names.extend(targets(b));
+            }
+            for e in &d.effects {
+                for step in &e.steps {
+                    if let StepRun::Draw { pass, binds, .. } = step {
+                        names.extend(targets(pass));
+                        names.extend(binds.iter().map(|b| b.name.as_str()));
+                    }
+                }
+            }
+            // a layer naming its own composite means itself as drawn so far, not a source
+            let own = self.nodes[d.node].id;
+            ids.extend(names.iter().filter_map(|n| crate::draw::composite_id(n)).filter(|&id| id != own));
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids.retain(|id| self.drawables.iter().any(|d| self.nodes[d.node].id == *id));
+        ids
     }
 
     // ---- loading helpers -------------------------------------------------------------------
@@ -976,6 +1021,9 @@ impl SceneRenderer {
         };
         let ortho = self.scene.general.ortho_size.unwrap_or([1920, 1080]);
         let sprite = tex0.clone().filter(|t| t.sprites.is_some());
+        // a layer authored at 0×0 (script controllers, hidden widgets) shows nothing, unless its
+        // model sizes itself from the texture
+        let zero_sized = img.size == Some([0.0, 0.0]) && !desc.autosize && desc.size.is_none() && !desc.fullscreen;
         let mut size = img.size.filter(|s| s[0] > 0.0 && s[1] > 0.0).or(desc.size).unwrap_or_else(|| {
             match (&sprite, &tex0) {
                 (Some(t), _) => sprite_frame(t.sprites.as_ref().expect("filtered"), t.texture_size, 0.0, None).map_or([1.0; 2], |f| f.size),
@@ -985,6 +1033,9 @@ impl SceneRenderer {
         });
         if desc.fullscreen {
             size = [ortho[0] as f32, ortho[1] as f32];
+        }
+        if zero_sized {
+            size = [0.0, 0.0];
         }
         // padded textures: only the image part of the texture maps onto the quad
         let uv_max = match (&sprite, &tex0) {
@@ -1278,7 +1329,7 @@ impl SceneRenderer {
                 let Some(s) = &p.script else { continue };
                 let initial = script_value(kind, &p.resolve(&self.user));
                 let settings = Json::Object(s.settings.clone());
-                match host.add_script(&n.name, kind.name(), &s.source, initial, Some(&settings)) {
+                match host.add_script(&script_key(n.id), kind.name(), &s.source, initial, Some(&settings)) {
                     Ok(id) => {
                         self.report.scripts_loaded += 1;
                         self.script_targets.insert(id, ScriptTarget::Node(i, kind));
@@ -1303,7 +1354,7 @@ impl SceneRenderer {
                             [] => wf_script::Value::Null,
                         };
                         let name = &self.nodes[d.node].name;
-                        match host.add_script(name, k, &sc.source, initial, Some(&Json::Object(sc.settings.clone()))) {
+                        match host.add_script(&script_key(self.nodes[d.node].id), k, &sc.source, initial, Some(&Json::Object(sc.settings.clone()))) {
                             Ok(id) => {
                                 self.report.scripts_loaded += 1;
                                 self.script_targets.insert(id, ScriptTarget::Constant(di, ei, si, k.clone()));
@@ -1322,12 +1373,14 @@ impl SceneRenderer {
         let v3 = |p: &Prop, f| p.vec3(u).unwrap_or(f).map(f64::from);
         let mut st = LayerState {
             name: n.name.clone(),
+            // names repeat in real scenes ("Clock" ×4): scripts track layers by node id
+            key: script_key(n.id),
             origin: v3(&n.origin, [0.0; 3]),
             scale: v3(&n.scale, [1.0; 3]),
             angles: v3(&n.angles, [0.0; 3]),
             visible: n.visible.flag(u).unwrap_or(true),
             parallax_depth: n.parallax_depth.map(f64::from),
-            parent: self.nodes[i].parent.map(|p| self.nodes[p].name.clone()),
+            parent: self.nodes[i].parent.map(|p| script_key(self.nodes[p].id)),
             ..LayerState::default()
         };
         match &n.kind {
@@ -1635,7 +1688,7 @@ impl SceneRenderer {
                     // run scripts' `addEndedCallback` handlers for layers showing this video
                     if let Some(h) = &mut self.scripts {
                         for d in self.drawables.iter().filter(|d| d.video == Some(i)) {
-                            h.notify_video_ended(&self.nodes[d.node].name);
+                            h.notify_video_ended(&script_key(self.nodes[d.node].id));
                         }
                     }
                 }
@@ -1647,7 +1700,7 @@ impl SceneRenderer {
         if let Some(h) = &mut self.scripts {
             for d in &self.drawables {
                 if let Some(v) = d.video.and_then(|i| self.videos.get(i)) {
-                    h.set_video_progress(&self.nodes[d.node].name, v.position(), v.duration(), v.playing);
+                    h.set_video_progress(&script_key(self.nodes[d.node].id), v.position(), v.duration(), v.playing);
                 }
             }
         }
@@ -1708,8 +1761,8 @@ impl SceneRenderer {
                 None => {}
             }
         }
-        for (name, st) in changes {
-            for (ni, n) in self.nodes.iter_mut().enumerate().filter(|(_, n)| n.name == name) {
+        for (key, st) in changes {
+            for (ni, n) in self.nodes.iter_mut().enumerate().filter(|(_, n)| script_key(n.id) == key) {
                 let before = n.script_seen.take().unwrap_or_default();
                 n.layer_override.merge(&before, &st);
                 // video control: getVideoTexture().play / pause / stop / setCurrentTime
@@ -1805,6 +1858,7 @@ impl SceneRenderer {
             skylight: self.scene.general.skylight_color.color(&self.user).unwrap_or([0.3; 3]),
             canvas: &canvas.color,
             composites: &self.composites,
+            transparent: &self.transparent,
             frame_copy: &canvas.copy,
             copy_dirty: &self.copy_dirty,
             white: &self.white,
@@ -1986,11 +2040,24 @@ impl SceneRenderer {
         let rect = if self.perspective() { [0.0; 4] } else { self.view_rect(w, h) };
         let mut drawables = std::mem::take(&mut self.drawables);
         let mut result = Ok(());
+        // layers other passes read as `_rt_imageLayerComposite_<id>` render first, hidden or not
         for d in &mut drawables {
+            if !self.composite_sources.contains(&self.nodes[d.node].id) {
+                continue;
+            }
+            if let Err(e) = self.draw_drawable(d, &canvas, &lights, rect, false) {
+                result = Err(e);
+                break;
+            }
+        }
+        for d in &mut drawables {
+            if result.is_err() {
+                break;
+            }
             if !self.visible(d.node) {
                 continue;
             }
-            let r = self.draw_drawable(d, &canvas, &lights, rect);
+            let r = self.draw_drawable(d, &canvas, &lights, rect, true);
             if let Err(e) = r {
                 result = Err(e);
                 break;
@@ -2072,7 +2139,9 @@ impl SceneRenderer {
         r
     }
 
-    fn draw_drawable(&mut self, d: &mut Drawable, canvas: &Canvas, lights: &[Light], rect: [f32; 4]) -> Result<(), RenderError> {
+    /// Draws one layer. With `compose` false it only refreshes the layer's own composite
+    /// (for `_rt_imageLayerComposite_<id>` readers) and leaves the canvas alone.
+    fn draw_drawable(&mut self, d: &mut Drawable, canvas: &Canvas, lights: &[Light], rect: [f32; 4], compose_flag: bool) -> Result<(), RenderError> {
         let node = &self.nodes[d.node];
         let mut world = self.world(d.node);
         if !self.perspective() {
@@ -2144,6 +2213,9 @@ impl SceneRenderer {
             skin.apply_morphs(&self.ctx, &meshes)?;
         }
         let size = d.size;
+        if matches!(d.content, Content::Image { .. }) && (size[0] == 0.0 || size[1] == 0.0) {
+            return Ok(());
+        }
         let [ow, oh] = self.ortho_size();
         // quads are unit-sized: scale them to the layer; puppets are already in pixels
         let local = if puppet_meshes.is_empty() { Mat4::scale([size[0], size[1], 1.0]) } else { Mat4::IDENTITY };
@@ -2152,7 +2224,10 @@ impl SceneRenderer {
         let screen_mvp = fullscreen.then(|| Mat4::scale([2.0, 2.0, 1.0]));
         let Some(base) = d.base.as_mut() else { return Ok(()) };
 
-        if effects_on.is_empty() {
+        if !compose_flag && matches!(d.content, Content::Model { .. } | Content::Particles(_)) {
+            return Ok(());
+        }
+        if effects_on.is_empty() && compose_flag {
             if passthrough {
                 return Ok(());
             }
@@ -2201,6 +2276,7 @@ impl SceneRenderer {
         let moded = self.compose_modes.get_mut(&mode).and_then(Option::take);
         let with_mode = moded.is_some();
         let mut compose = moded.unwrap_or_else(|| self.compose.take().expect("built at load"));
+        let to_canvas = compose_flag;
         let quad = &d.quad;
         let fbo_quad = d.fbo_quad.as_ref();
         let effects = &mut d.effects;
@@ -2251,7 +2327,7 @@ impl SceneRenderer {
                                 // SAFETY: both ping-pong buffers share size and format.
                                 unsafe { self.ctx.CopyResource(&other.texture, &cur.texture) };
                             }
-                            draw(pass, &f, &out(dest), &self.fullscreen, &DrawArgs { model, mvp: Some(Mat4::IDENTITY), previous: Some(&cur), named: &named, ..Default::default() })?;
+                            draw(pass, &f, &out(dest), &self.fullscreen, &DrawArgs { model, mvp: Some(Mat4::IDENTITY), previous: Some(&cur), named: &named, own_layer: Some(node_id), ..Default::default() })?;
                             if fbo.is_none() {
                                 std::mem::swap(&mut cur, &mut other);
                             }
@@ -2277,6 +2353,9 @@ impl SceneRenderer {
                 };
             }
             let compose_model = if puppet_meshes.is_empty() { model } else { Mat4::scale([size[0], size[1], 1.0]) * model };
+            if !to_canvas {
+                return Ok(());
+            }
             draw(&mut compose, &f, &canvas_out, &self.unit_quad, &DrawArgs { model: compose_model, mvp: screen_mvp, previous: Some(&cur), ..Default::default() })
         })();
         if with_mode {
