@@ -2,8 +2,9 @@
 //!
 //! A file is a chain of tagged sections:
 //! * `MDLVnnnn` (always first) — header `flags, material count, mesh count`, then meshes.
-//!   Each mesh: material paths, a kind word, [v17+: bounds + its own vertex flags],
-//!   interleaved vertices, `u16` triangle indices, [v23+: morph targets, index groups, masks].
+//!   Each mesh: material paths, a kind word, [v17+: bounds], [v16+: its own vertex flags],
+//!   interleaved vertices, triangle indices (`u16`, or `u32` past 65 535 vertices),
+//!   [v23+: morph targets, index groups, masks].
 //! * `MDLSnnnn` — skeleton: bones with parent and local bind matrix (+ v2 rest pose).
 //! * `MDLAnnnn` — animation clips with per-bone keyframes and auxiliary tracks.
 //! * Anything else tagged `MD..nnnn` (`MDAT`, `MDLE`, …) is kept as raw bytes.
@@ -108,7 +109,8 @@ pub struct Mesh {
     pub bounds: Option<([f32; 3], [f32; 3])>,
     pub vertex_flags: u32,
     pub vertices: Vec<Vertex>,
-    pub indices: Vec<u16>,
+    /// Triangle list; stored as `u16` unless the mesh has more than 65 535 vertices.
+    pub indices: Vec<u32>,
     /// Blend shapes: one position delta per vertex.
     pub morph_targets: Vec<Vec<[f32; 3]>>,
     pub index_groups: Vec<IndexGroup>,
@@ -286,13 +288,9 @@ fn parse_mesh(b: &mut Bytes, version: u32, model_flags: u32, materials: usize) -
     let materials = (0..materials).map(|_| b.cstr("material path")).collect::<Result<Vec<_>>>()?;
     let kind = b.u32("mesh kind")?;
     let kind_param = if kind == 2 { Some(b.u32("mesh kind parameter")?) } else { None };
-    let (bounds, vertex_flags) = if version >= 17 {
-        let min = b.floats::<3>("bounds")?;
-        let max = b.floats::<3>("bounds")?;
-        (Some((min, max)), b.u32("vertex flags")?)
-    } else {
-        (None, model_flags)
-    };
+    let bounds = if version >= 17 { Some((b.floats::<3>("bounds")?, b.floats::<3>("bounds")?)) } else { None };
+    // v16 already stores per-mesh vertex flags, just without bounds.
+    let vertex_flags = if version >= 16 { b.u32("vertex flags")? } else { model_flags };
     let stride = vertex_stride(vertex_flags)?;
     let vbytes = b.len("vertex data size")?;
     if stride == 0 || !vbytes.is_multiple_of(stride) {
@@ -302,12 +300,17 @@ fn parse_mesh(b: &mut Bytes, version: u32, model_flags: u32, materials: usize) -
     for _ in 0..vbytes / stride {
         vertices.push(read_vertex(b, vertex_flags)?);
     }
+    // Meshes too big for 16-bit indices store 32-bit ones.
+    let wide = vertices.len() > usize::from(u16::MAX);
+    let isize = if wide { 4 } else { 2 };
     let ibytes = b.len("index data size")?;
-    if !ibytes.is_multiple_of(2) {
-        return Err(AssetError::Invalid(format!("{ibytes} index bytes is odd")));
+    if !ibytes.is_multiple_of(isize) {
+        return Err(AssetError::Invalid(format!("{ibytes} index bytes do not fit {isize}-byte indices")));
     }
-    let indices = (0..ibytes / 2).map(|_| b.u16("index")).collect::<Result<Vec<_>>>()?;
-    if let Some(&bad) = indices.iter().find(|&&i| usize::from(i) >= vertices.len()) {
+    let indices = (0..ibytes / isize)
+        .map(|_| if wide { b.u32("index") } else { b.u16("index").map(u32::from) })
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(&bad) = indices.iter().find(|&&i| i as usize >= vertices.len()) {
         return Err(AssetError::Invalid(format!("index {bad} past {} vertices", vertices.len())));
     }
 
@@ -738,6 +741,46 @@ mod tests {
         assert_eq!(m.meshes[1].material(), "materials/lantern_frame.json");
         assert_eq!(m.meshes[0].bounds, Some(([-2.5, 0.0, -0.5], [2.5, 4.0, 0.5])));
         assert_eq!(m.meshes[1].indices, [1, 2, 0]);
+    }
+
+    #[test]
+    fn v16_has_per_mesh_vertex_flags_without_bounds() {
+        // Header flags say POSITION only; the mesh's own flags (no bounds before them) add normal, tangent and uv.
+        let flags = attr::POSITION | attr::NORMAL | attr::TANGENT | attr::UV;
+        let mut w = W::default();
+        w.s("MDLV0016").u32(flags).u32(1).u32(1).s("materials/hollow.json").u32(0).u32(flags).u32(3 * 48);
+        for i in 0..3 {
+            w.f(&[i as f32, -1.9, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.5, 0.25]);
+        }
+        w.u32(6);
+        for i in [0u16, 1, 2] {
+            w.0.extend(i.to_le_bytes());
+        }
+        w.u8(0);
+        let m = Model::parse(&w.0).unwrap();
+        let mesh = &m.meshes[0];
+        assert_eq!((mesh.bounds, mesh.vertex_flags, mesh.vertices.len()), (None, flags, 3));
+        assert_eq!(mesh.vertices[2].position, [2.0, -1.9, 0.0, 1.0]);
+        assert_eq!(mesh.vertices[1].uv, [0.5, 0.25]);
+    }
+
+    #[test]
+    fn meshes_past_65535_vertices_use_32_bit_indices() {
+        let n = 65_540u32;
+        let mut w = W::default();
+        w.s("MDLV0023").u32(attr::POSITION).u32(1).u32(1).s("m").u32(0).f(&[0.0; 6]).u32(attr::POSITION).u32(n * 12);
+        for i in 0..n {
+            w.f(&[i as f32, 0.0, 0.0]);
+        }
+        let tri = [0u32, n - 1, 65_536]; // the last two only fit 32 bits
+        w.u32(12);
+        for i in tri {
+            w.u32(i);
+        }
+        w.u8(0).u8(0).u32(0);
+        let m = Model::parse(&w.0).unwrap();
+        assert_eq!(m.meshes[0].indices, tri);
+        assert_eq!(m.meshes[0].vertices[n as usize - 1].position[0], (n - 1) as f32);
     }
 
     #[test]

@@ -2529,14 +2529,17 @@ fn mdl_mesh(device: &ID3D11Device, m: &wf_pkg::mdl::Mesh) -> Result<Mesh, Render
     if verts.is_empty() || m.indices.is_empty() {
         return Err(RenderError::Asset("empty mesh".into()));
     }
-    if m.morph_targets.is_empty() {
-        return Mesh::new(device, &verts, &m.indices);
-    }
-    // blend shapes rewrite the vertices: keep them in a CPU-writable buffer
+    let narrow: Option<Vec<u16>> = m.indices.iter().map(|&i| u16::try_from(i).ok()).collect();
+    let ib = match &narrow {
+        Some(n) => as_bytes(n),
+        None => as_bytes(&m.indices),
+    };
     Ok(Mesh {
-        vb: buffer(device, as_bytes(&verts), D3D11_BIND_VERTEX_BUFFER, true)?,
-        ib: buffer(device, as_bytes(&m.indices), D3D11_BIND_INDEX_BUFFER, false)?,
+        // blend shapes rewrite the vertices: keep them in a CPU-writable buffer
+        vb: buffer(device, as_bytes(&verts), D3D11_BIND_VERTEX_BUFFER, !m.morph_targets.is_empty())?,
+        ib: buffer(device, ib, D3D11_BIND_INDEX_BUFFER, false)?,
         count: m.indices.len() as u32,
+        wide: narrow.is_none(),
     })
 }
 

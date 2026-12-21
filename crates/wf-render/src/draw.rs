@@ -13,7 +13,7 @@ use wf_scene::{Prop, UserValues};
 use wf_shader::ConstantBuffer;
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_UINT};
 
 pub const MAX_SLOTS: usize = 16;
 
@@ -28,6 +28,8 @@ pub struct Mesh {
     pub vb: ID3D11Buffer,
     pub ib: ID3D11Buffer,
     pub count: u32,
+    /// 32-bit indices (models past 65 535 vertices).
+    pub wide: bool,
 }
 
 impl Mesh {
@@ -36,6 +38,7 @@ impl Mesh {
             vb: buffer(device, as_bytes(verts), D3D11_BIND_VERTEX_BUFFER, false)?,
             ib: buffer(device, as_bytes(indices), D3D11_BIND_INDEX_BUFFER, false)?,
             count: indices.len() as u32,
+            wide: false,
         })
     }
 
@@ -45,6 +48,7 @@ impl Mesh {
             vb: buffer(device, &vec![0u8; verts * VERTEX_STRIDE as usize], D3D11_BIND_VERTEX_BUFFER, true)?,
             ib: buffer(device, &vec![0u8; indices * 2], D3D11_BIND_INDEX_BUFFER, true)?,
             count: 0,
+            wide: false,
         })
     }
 
@@ -462,7 +466,7 @@ pub fn draw(pass: &mut Pass, f: &Frame, out: &Output, mesh: &Mesh, a: &DrawArgs)
         ctx.IASetInputLayout(&program.layout);
         ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ctx.IASetVertexBuffers(0, 4, Some(bufs.as_ptr()), Some(strides.as_ptr()), Some(offsets.as_ptr()));
-        ctx.IASetIndexBuffer(&mesh.ib, DXGI_FORMAT_R16_UINT, 0);
+        ctx.IASetIndexBuffer(&mesh.ib, if mesh.wide { DXGI_FORMAT_R32_UINT } else { DXGI_FORMAT_R16_UINT }, 0);
         ctx.VSSetShader(&program.vs, None);
         ctx.PSSetShader(&program.ps, None);
         ctx.VSSetConstantBuffers(0, Some(std::slice::from_ref(&pass.vcb)));
