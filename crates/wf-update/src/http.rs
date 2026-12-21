@@ -12,6 +12,13 @@ use windows::core::{HSTRING, PCWSTR};
 use crate::url::{Target, check_url, follow_redirect};
 use crate::{Error, USER_AGENT};
 
+// WinHTTP timeouts (ms). Release JSON is tiny, but installers come off a CDN that can stall
+// between chunks, so the receive window is the generous one.
+const RESOLVE_MS: i32 = 5_000;
+const CONNECT_MS: i32 = 8_000;
+const SEND_MS: i32 = 20_000;
+const RECEIVE_MS: i32 = 45_000;
+
 /// GETs `url` as text (GitHub API JSON).
 pub fn get_text(url: &str, token: Option<&str>, max: u64) -> Result<String, Error> {
     let mut body = Vec::new();
@@ -128,7 +135,7 @@ fn send_once(target: &Target, token: Option<&str>, accept: &str) -> Result<(Resp
             PCWSTR::null(),
             0,
         ))?;
-        WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 30_000).map_err(net)?;
+        WinHttpSetTimeouts(session.0, RESOLVE_MS, CONNECT_MS, SEND_MS, RECEIVE_MS).map_err(net)?;
         WinHttpSetOption(
             Some(session.0),
             WINHTTP_OPTION_REDIRECT_POLICY,

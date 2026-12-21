@@ -3,7 +3,8 @@ use super::*;
 const LEFT: isize = 1;
 const RIGHT: isize = 2;
 const SCREEN_L: Rect = Rect::new(0, 0, 1920, 1080);
-const SCREEN_R: Rect = Rect::new(1920, 0, 3840, 1080);
+// A taller 2560x1440 screen to the right, its top edge 360 px above the primary.
+const SCREEN_R: Rect = Rect::new(1920, -360, 4480, 1080);
 
 fn two_screens() -> Snapshot {
     Snapshot {
@@ -112,7 +113,7 @@ fn maximized_with_visible_taskbar_is_not_fullscreen() {
 
 #[test]
 fn maximized_pauses_its_screen_when_enabled() {
-    let mut s = with_window("code.exe", Rect::new(1912, -8, 3848, 1048), RIGHT);
+    let mut s = with_window("code.exe", Rect::new(1912, -368, 4488, 1032), RIGHT);
     win_mut(&mut s).maximized = true;
     let p = Policy { pause_on_maximized: true, ..Policy::default() };
     assert_eq!(verdicts(&s, &p), [PLAY, Verdict::Pause(Why::Maximized)]);
@@ -145,10 +146,10 @@ fn keep_running_app_overrides_fullscreen() {
 
 #[test]
 fn mute_app_plays_muted_even_when_fullscreen() {
-    let p = rules(&[("vlc.exe", AppRule::Mute)]);
-    let small = with_window("vlc.exe", Rect::new(100, 100, 900, 600), LEFT);
+    let p = rules(&[("mpc-hc64.exe", AppRule::Mute)]);
+    let small = with_window("mpc-hc64.exe", Rect::new(240, 160, 1040, 610), LEFT);
     assert_eq!(verdicts(&small, &p), [Verdict::PlayMuted; 2]);
-    let full = with_window("vlc.exe", SCREEN_L, LEFT);
+    let full = with_window("mpc-hc64.exe", SCREEN_L, LEFT);
     assert_eq!(verdicts(&full, &p), [Verdict::PlayMuted; 2]);
 }
 

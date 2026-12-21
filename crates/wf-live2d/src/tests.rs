@@ -649,7 +649,7 @@ fn blend_mode_index_picks_its_own_pipeline() {
 }
 
 #[test]
-fn mask_slots_fit_64_and_256_masks_without_overlap() {
+fn mask_atlas_tiles_never_collide_per_channel() {
     for n in [0usize, 1, 4, 5, 36, 64, 65, 144, 256, 300] {
         let slots = mask_slots(n);
         assert_eq!(slots.len(), n);

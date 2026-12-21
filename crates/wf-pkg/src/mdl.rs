@@ -611,24 +611,39 @@ mod tests {
     }
 
     #[test]
-    fn skinned_puppet_with_skeleton_and_mirror_clip() {
+    fn rigged_quad_reads_bone_chain_rest_pose_and_loop_clip() {
         let mut w = W::default();
-        w.s("MDLV0019").u32(PUPPET).u32(1).u32(1).s("materials/marionette_body.json").u32(0).f(&[0.0; 6]).u32(PUPPET);
-        w.u32(3 * 80);
-        puppet_vertex(&mut w, -8.0, [1, 0, 0, 0], [0.625, 0.375, 0.0, 0.0], [0.0, 0.5]);
-        puppet_vertex(&mut w, 12.0, [0, 1, 0, 0], [0.875, 0.125, 0.0, 0.0], [1.0, 0.5]);
-        puppet_vertex(&mut w, 2.0, [0; 4], [1.0, 0.0, 0.0, 0.0], [0.25, 0.75]);
-        w.u32(6);
-        for i in [0u16, 1, 2] {
+        w.s("MDLV0019").u32(PUPPET).u32(1).u32(1).s("materials/scarecrow_cloth.json").u32(0).f(&[0.0; 6]).u32(PUPPET);
+        // A quad made of two triangles; each corner leans on one or two bones of a three-bone chain.
+        type Corner = (f32, [u32; 4], [f32; 4], [f32; 2]); // x, bones, weights, uv
+        let corners: [Corner; 4] = [
+            (-5.0, [0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0]),
+            (5.0, [1, 0, 0, 0], [0.75, 0.25, 0.0, 0.0], [1.0, 0.0]),
+            (5.5, [2, 1, 0, 0], [0.5, 0.5, 0.0, 0.0], [1.0, 1.0]),
+            (-4.5, [2, 0, 0, 0], [0.375, 0.625, 0.0, 0.0], [0.0, 1.0]),
+        ];
+        w.u32(corners.len() as u32 * 80);
+        for (x, bones, weights, uv) in corners {
+            puppet_vertex(&mut w, x, bones, weights, uv);
+        }
+        let tris = [0u16, 1, 2, 2, 3, 0];
+        w.u32(tris.len() as u32 * 2);
+        for i in tris {
             w.0.extend(i.to_le_bytes());
         }
-        skeleton(&mut w, 2, &[("pelvis", -1, translate(-35.0, 2.0)), ("wrist", 0, translate(-7.0, 9.0))], Some(&[translate(4.0, 1.0), translate(22.0, -3.0)]));
+        skeleton(
+            &mut w,
+            2,
+            &[("spine", -1, translate(0.0, 10.0)), ("neck", 0, translate(0.0, 6.0)), ("hat", 1, translate(1.5, 3.0))],
+            Some(&[translate(0.0, -10.0), translate(0.0, -16.0), translate(-1.5, -19.0)]),
+        );
         let at = w.section("MDLA0005");
-        w.u32(1).u32(913).u32(0).s("Sway").s("mirror").f(&[24.0]).u32(1).u32(0).u32(2);
-        for rz in [0.0f32, 0.25] {
-            w.u32(0).u32(72);
-            for _ in 0..2 {
-                w.f(&[rz * 10.0, 0.0, 0.0, 0.0, 0.0, rz, 1.0, 1.0, 1.0]);
+        w.u32(1).u32(4242).u32(0).s("Bounce").s("loop").f(&[30.0]).u32(2).u32(0).u32(3);
+        for bone in 0..3u8 {
+            w.u32(0).u32(3 * 36);
+            for frame in 0..3u8 {
+                let lift = f32::from(bone) + f32::from(frame) * 0.5;
+                w.f(&[0.0, lift, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0 + f32::from(frame) * 0.25, 1.0]);
             }
         }
         w.u32(0).u8(0).u8(0).f(&[0.0; 6]).u32(0);
@@ -636,34 +651,33 @@ mod tests {
         w.u8(0);
 
         let m = Model::parse(&w.0).unwrap();
+
+        assert_eq!(m.animation_version, Some(5));
+        let clip = &m.clips[0];
+        assert_eq!((clip.id, clip.name.as_str(), &clip.mode, clip.frames), (4242, "Bounce", &PlayMode::Loop, 2));
+        assert!((clip.seconds() - 2.0 / 30.0).abs() < 1e-6);
+        assert_eq!(clip.bone_keys.iter().map(Vec::len).collect::<Vec<_>>(), [3, 3, 3]);
+        assert_eq!(clip.bone_keys[2][1].position[1], 2.5);
+        assert_eq!(clip.bone_keys[0][2].scale[1], 1.5);
+
+        let s = m.skeleton.as_ref().unwrap();
+        assert_eq!(s.version, 2);
+        assert_eq!(s.bones.iter().map(|b| b.parent).collect::<Vec<_>>(), [None, Some(0), Some(1)]);
+        assert_eq!((s.bones[2].name.as_str(), s.bones[2].local[12]), ("hat", 1.5));
+        assert!(s.bones.iter().all(|b| b.constraints == "{\"lim\":45.5}"));
+        let rest = s.rest_pose.as_ref().unwrap();
+        assert_eq!(rest.iter().map(|r| r[13]).collect::<Vec<_>>(), [-10.0, -16.0, -19.0]);
+
         assert_eq!(m.version, 19);
         let mesh = &m.meshes[0];
         assert!(mesh.is_skinned());
-        assert_eq!(mesh.material(), "materials/marionette_body.json");
-        assert_eq!(mesh.indices, [0, 1, 2]);
-        assert_eq!(mesh.vertices[0].bones, [1, 0, 0, 0]);
-        assert_eq!(mesh.vertices[1].weights[1], 0.125);
-        assert_eq!(mesh.vertices[2].uv, [0.25, 0.75]);
-        assert_eq!(mesh.vertices[1].position, [12.0, 3.0, 0.0, 1.0]);
-
-        let s = m.skeleton.unwrap();
-        assert_eq!(s.version, 2);
-        assert_eq!(s.bones[0].parent, None);
-        assert_eq!(s.bones[1].parent, Some(0));
-        assert_eq!(s.bones[1].name, "wrist");
-        assert_eq!((s.bones[0].local[12], s.bones[1].local[13]), (-35.0, 9.0));
-        assert_eq!(s.bones[0].constraints, "{\"lim\":45.5}");
-        let rest = s.rest_pose.unwrap();
-        assert_eq!((rest[0][12], rest[1][12], rest[1][13]), (4.0, 22.0, -3.0));
-
-        assert_eq!(m.animation_version, Some(5));
-        let c = &m.clips[0];
-        assert_eq!((c.id, c.name.as_str(), &c.mode, c.frames), (913, "Sway", &PlayMode::Mirror, 1));
-        assert!((c.seconds() - 1.0 / 24.0).abs() < 1e-6);
-        assert_eq!(c.bone_keys.len(), 2);
-        assert_eq!(c.bone_keys[1].len(), 2);
-        assert_eq!(c.bone_keys[1][0].rotation[2], 0.25);
-        assert_eq!(c.bone_keys[1][0].position[0], 2.5);
+        assert_eq!(mesh.material(), "materials/scarecrow_cloth.json");
+        assert_eq!(mesh.indices, [0, 1, 2, 2, 3, 0]);
+        assert_eq!(mesh.vertices.len(), 4);
+        assert_eq!(mesh.vertices[2].bones, [2, 1, 0, 0]);
+        assert_eq!(mesh.vertices[3].weights[1], 0.625);
+        assert_eq!(mesh.vertices[1].uv, [1.0, 0.0]);
+        assert_eq!(mesh.vertices[3].position, [-4.5, 3.0, 0.0, 1.0]);
     }
 
     #[test]

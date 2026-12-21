@@ -196,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn relative_loop_vec3_with_bezier_handles() {
+    fn looping_offset_track_with_flat_handles_is_linear() {
         // Zero-length handles collapse onto their keys, so the curve is a straight line.
         let t = Timeline::parse(&json!({
             "c0": [{ "frame": 0, "value": 1.0 }],

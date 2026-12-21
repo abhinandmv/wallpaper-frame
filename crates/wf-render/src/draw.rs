@@ -352,7 +352,7 @@ fn engine_value(name: &str, f: &Frame, a: &DrawArgs, bound: &[Option<Bound>], ou
 fn fill(cb: &ConstantBuffer, pass: &Pass, f: &Frame, a: &DrawArgs, bound: &[Option<Bound>], out: (u32, u32)) -> Vec<u8> {
     let mut buf = vec![0u8; cb.size as usize];
     let mut user_consts = BTreeMap::new();
-    wf_scene::apply_user_shader_values(&pass.user_shader_values, f.user, &mut user_consts);
+    wf_scene::bind_user_settings(&pass.user_shader_values, f.user, &mut user_consts);
     for field in &cb.fields {
         if let Some(v) = annotation_default(field) {
             write_field(&mut buf, field, &v);

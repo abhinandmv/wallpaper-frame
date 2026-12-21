@@ -315,25 +315,28 @@ mod tests {
     // ---- ultrawide ----
 
     #[test]
-    fn hd_video_on_21_9_monitor() {
+    fn sixteen_ten_video_on_21_9_monitor() {
+        let src = Size::new(2560, 1600);
         let uw = Size::new(3440, 1440);
-        // Cover: 3440 x 1935, 247.5 px hidden above and below.
-        let crop = 247.5 / 1935.0;
+        // Cover: scale 1.34375 -> 3440 x 2150, 355 px hidden above and below.
+        let crop = 355.0 / 2150.0;
         check(
-            place(HD, uw, Fit::Cover),
+            place(src, uw, Fit::Cover),
             uv(0.0, crop, 1.0, 1.0 - crop),
             full(uw),
         );
+        // Contain: scale 0.9 -> 2304 x 1440, 568 px bars either side.
         check(
-            place(HD, uw, Fit::Contain),
+            place(src, uw, Fit::Contain),
             UvRect::FULL,
-            Rect::new(440, 0, 2560, 1440),
+            Rect::new(568, 0, 2304, 1440),
         );
-        check(place(HD, uw, Fit::Stretch), UvRect::FULL, full(uw));
+        check(place(src, uw, Fit::Stretch), UvRect::FULL, full(uw));
+        // Center: 80 px of the 1600 px height spill over top and bottom.
         check(
-            place(HD, uw, Fit::Center),
-            UvRect::FULL,
-            Rect::new(760, 180, 1920, 1080),
+            place(src, uw, Fit::Center),
+            uv(0.0, 0.05, 1.0, 0.95),
+            Rect::new(440, 0, 2560, 1440),
         );
     }
 
@@ -580,9 +583,9 @@ mod tests {
     #[test]
     fn clone_fits_the_first_source_to_each_monitor() {
         let m = [
-            Rect::new(-3440, 0, 3440, 1440),
+            Rect::new(-2560, -360, 2560, 1440),
             Rect::new(0, 0, 1920, 1080),
-            Rect::new(1920, 0, 1080, 1920),
+            Rect::new(1920, -420, 1200, 1920),
         ];
         for fit in [Fit::Cover, Fit::Contain, Fit::Stretch, Fit::Center] {
             let p = arrange(Layout::Clone, fit, &m, &[HD, Size::new(10, 10)]);
@@ -595,14 +598,15 @@ mod tests {
     #[test]
     fn per_monitor_uses_each_monitors_own_source() {
         let m = [
-            Rect::new(-1920, 0, 1920, 1080),
-            Rect::new(0, 0, 3440, 1440),
-            Rect::new(3440, 0, 1920, 1080),
+            Rect::new(-2560, -360, 2560, 1440),
+            Rect::new(0, 0, 5120, 1440),
+            Rect::new(5120, 200, 1920, 1080),
         ];
-        let sources = [Size::new(2560, 1080), HD];
+        // 4:3 on 16:9 and 16:9 on 32:9: both pillarboxed, offsets relative to each monitor.
+        let sources = [Size::new(1600, 1200), Size::new(2560, 1440)];
         let p = arrange(Layout::PerMonitor, Fit::Contain, &m, &sources);
-        check(p[0], UvRect::FULL, Rect::new(0, 135, 1920, 810));
-        check(p[1], UvRect::FULL, Rect::new(440, 0, 2560, 1440));
+        check(p[0], UvRect::FULL, Rect::new(320, 0, 1920, 1440));
+        check(p[1], UvRect::FULL, Rect::new(1280, 0, 2560, 1440));
         assert_eq!(p[2], Placement::default());
     }
 }

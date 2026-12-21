@@ -258,17 +258,17 @@ impl ModelDesc {
     }
 }
 
-/// Copies user settings into shader constants as a material's `usershadervalues` maps them.
-pub fn apply_user_shader_values(
-    map: &BTreeMap<String, String>,
+/// Writes each user setting a pass routes through `usershadervalues` into the constant it
+/// feeds. Settings without a user value leave their constant as it was.
+pub fn bind_user_settings(
+    routes: &BTreeMap<String, String>,
     user: &UserValues,
     constants: &mut BTreeMap<String, Value>,
 ) {
-    for (setting, constant) in map {
-        if let Some(v) = user.get(setting) {
-            constants.insert(constant.clone(), v.clone());
-        }
-    }
+    let resolved = routes
+        .iter()
+        .filter_map(|(setting, target)| Some((target.clone(), user.get(setting)?.clone())));
+    constants.extend(resolved);
 }
 
 #[cfg(test)]
@@ -351,7 +351,7 @@ mod tests {
         user.set("wobble", json!(14));
         let mut constants = BTreeMap::new();
         constants.insert("untouched".to_string(), json!(1));
-        apply_user_shader_values(&map, &user, &mut constants);
+        bind_user_settings(&map, &user, &mut constants);
         assert_eq!(constants["glowcolor"], json!("0.3 0.9 0.6"));
         assert_eq!(constants["amplitude"], json!(14));
         assert_eq!(constants["untouched"], json!(1));

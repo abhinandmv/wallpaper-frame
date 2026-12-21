@@ -153,12 +153,12 @@ uniform vec3 g_Tint;
 uniform float g_After;
 uniform mat4x3 g_Bones[2];
 varying vec2 v_TexCoord;
-float Blend16(float a[16], float b[16]) { return a[3] * 0.25 + b[12]; }
+float MixBands(float lo[16], float hi[16]) { return lo[5] * 0.5 + hi[10]; }
 void main() {
-    int idx = int(clamp(v_TexCoord.x * 63.0, 0.0, 63.0));
-    float amp = g_AudioSpectrum64Left[idx] + Blend16(g_AudioSpectrum16Left, g_AudioSpectrum16Right);
-    vec3 bone = mul(vec4(g_Tint, 1.0), g_Bones[1]);
-    gl_FragColor = vec4(bone * amp + g_Pair.x, g_After);
+    int bin = int(min(floor(v_TexCoord.y * 64.0), 63.0));
+    float level = MixBands(g_AudioSpectrum16Left, g_AudioSpectrum16Right) + g_AudioSpectrum64Left[bin];
+    vec3 skinned = mul(vec4(g_Tint, 1.0), g_Bones[1]);
+    gl_FragColor = vec4(skinned * level + g_Pair.x, g_After);
 }
 ";
     let t = build(fs);

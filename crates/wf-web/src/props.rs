@@ -148,7 +148,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn converts_project_properties_to_listener_shape() {
+    fn project_settings_become_listener_payload() {
         let project = json!({
             "title": "Tide Pool",
             "type": "web",

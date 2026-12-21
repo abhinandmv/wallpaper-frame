@@ -191,28 +191,51 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn coerces_bound_objects_strings_and_null_arrays() {
-        assert_eq!(number(&json!({"user": "gap", "value": "7.5 3"})), Some(7.5));
-        assert_eq!(flag(&json!({"user": "lamp", "value": 2})), Some(true));
-        assert_eq!(integer(&json!("12.0")), Some(12));
-        assert_eq!(texts(&json!("audio/wind.ogg")), vec!["audio/wind.ogg"]);
-        assert!(texts(&Value::Null).is_empty());
-        assert_eq!(flag(&json!("false")), Some(false));
-        assert_eq!(flag(&json!("0")), Some(false));
-        assert_eq!(flag(&json!(" Yes ")), Some(true));
-        assert_eq!(flag(&json!("OFF")), Some(false));
-        assert_eq!(flag(&json!("-0.25")), Some(true));
-        assert_eq!(flag(&json!("maybe")), None);
-        assert_eq!(flag(&json!(0.0)), Some(false));
-        assert_eq!(
-            vector(&json!([1, 2]), [0.0, 0.0, 9.0]),
-            Some([1.0, 2.0, 9.0])
-        );
-        assert_eq!(vector(&json!(3), [0.0; 3]), Some([3.0; 3]));
-        assert_eq!(vector(&json!("1,2,3"), [0.0; 3]), Some([1.0, 2.0, 3.0]));
-        assert_eq!(vector::<3>(&json!("abc"), [0.0; 3]), None);
-        assert_eq!(color(&json!("255 0 51")), Some([1.0, 0.0, 0.2]));
-        assert_eq!(color(&json!("0.5 0.5 0.5")), Some([0.5; 3]));
-        assert_eq!(text(&json!(2.0)), Some("2".into()));
+    fn colours_scale_down_only_when_a_channel_exceeds_one() {
+        assert_eq!(color(&json!("51 102 255")), Some([0.2, 0.4, 1.0]));
+        assert_eq!(color(&json!({ "value": "0.25,0.75,1" })), Some([0.25, 0.75, 1.0]));
+        assert_eq!(color(&json!(0.6)), Some([0.6; 3]));
+    }
+
+    #[test]
+    fn vectors_spread_single_numbers_and_keep_fill_for_missing_slots() {
+        assert_eq!(vector(&json!(-4), [1.0; 2]), Some([-4.0; 2]));
+        assert_eq!(vector(&json!([0.5, 8]), [7.0, 7.0, 7.0]), Some([0.5, 8.0, 7.0]));
+        assert_eq!(vector(&json!(" 6, 5 4 "), [0.0; 3]), Some([6.0, 5.0, 4.0]));
+        assert_eq!(vector::<2>(&json!("x y"), [0.0; 2]), None);
+        assert_eq!(vector::<2>(&json!(null), [0.0; 2]), None);
+    }
+
+    #[test]
+    fn flags_accept_words_and_non_zero_numbers() {
+        for (raw, want) in [
+            (json!(" no "), Some(false)),
+            (json!("On"), Some(true)),
+            (json!("TRUE"), Some(true)),
+            (json!(""), Some(false)),
+            (json!("3"), Some(true)),
+            (json!("0.0"), Some(false)),
+            (json!(-1), Some(true)),
+            (json!(0), Some(false)),
+            (json!({ "user": "rain", "value": "yes" }), Some(true)),
+            (json!("sometimes"), None),
+            (json!([1]), None),
+        ] {
+            assert_eq!(flag(&raw), want, "flag({raw})");
+        }
+    }
+
+    #[test]
+    fn numbers_integers_and_strings_look_through_wrappers() {
+        assert_eq!(number(&json!({ "user": "speed", "value": "0.5,9" })), Some(0.5));
+        assert_eq!(number(&json!(true)), Some(1.0));
+        assert_eq!(number(&json!("fast")), None);
+        assert_eq!(integer(&json!(" 6.6 ")), Some(7));
+        assert_eq!(integer(&json!(false)), Some(0));
+        assert_eq!(text(&json!(-3.0)), Some("-3".into()));
+        assert_eq!(text(&json!(true)), Some("true".into()));
+        assert_eq!(texts(&json!(["a.png", 4])), vec!["a.png", "4"]);
+        assert_eq!(texts(&json!({ "value": "rain.mp3" })), vec!["rain.mp3"]);
+        assert_eq!(texts(&json!(null)), Vec::<String>::new());
     }
 }

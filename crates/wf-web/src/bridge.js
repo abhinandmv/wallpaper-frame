@@ -127,13 +127,17 @@
   };
 
   // Pausing stops running Web Animations (CSS animations and transitions included) through
-  // the API, and the stylesheet holds any that start while we are frozen.
-  const FROZEN_ATTR = 'data-wf-frozen';
-  const holdNew = document.createElement('style');
-  holdNew.textContent = `[${FROZEN_ATTR}] body, [${FROZEN_ATTR}] body * { animation-play-state: paused !important; }`;
+  // the API; one that starts while we are frozen is caught by its start event and paused too.
+  const START_EVENTS = ['animationstart', 'transitionrun'];
   let stopped = { media: [], anims: [] };
+  const holdStarting = (e) => {
+    const el = e.target;
+    if (!el || typeof el.getAnimations !== 'function') return;
+    el.getAnimations()
+      .filter((a) => a.playState === 'running')
+      .forEach((a) => { a.pause(); stopped.anims.push(a); });
+  };
   const freeze = () => {
-    const root = document.documentElement;
     const anims = typeof document.getAnimations === 'function'
       ? document.getAnimations().filter((a) => a.playState === 'running')
       : [];
@@ -141,13 +145,10 @@
     const media = [...document.querySelectorAll('video,audio')].filter((m) => !m.paused);
     media.forEach((m) => m.pause());
     stopped = { media, anims };
-    if (root) root.setAttribute(FROZEN_ATTR, '');
-    (document.head || root).appendChild(holdNew);
+    START_EVENTS.forEach((t) => document.addEventListener(t, holdStarting, true));
   };
   const thaw = () => {
-    const root = document.documentElement;
-    if (root) root.removeAttribute(FROZEN_ATTR);
-    holdNew.remove();
+    START_EVENTS.forEach((t) => document.removeEventListener(t, holdStarting, true));
     stopped.anims.forEach((a) => safely(a.play, a));
     stopped.media.forEach((m) => { const p = m.play(); if (p && p.catch) p.catch(() => {}); });
     stopped = { media: [], anims: [] };

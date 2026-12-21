@@ -41,7 +41,7 @@ pub struct WorkshopQuery {
     pub sort: WorkshopSort,
     /// Free text; empty for none.
     pub text: String,
-    /// Tags every result must have, e.g. "Scene", "Anime", "3840 x 2160", "Everyone".
+    /// Tags every result must have, e.g. "Scene", "Abstract", "3840 x 2160", "Everyone".
     pub tags: Vec<String>,
     /// Tags no result may have.
     pub excluded_tags: Vec<String>,
@@ -398,7 +398,7 @@ mod tests {
             sort: WorkshopSort::Trending { days: 90 },
             text: " neon city & rain ".into(),
             tags: vec!["Scene".into(), "2560 x 1440".into(), " ".into()],
-            excluded_tags: vec!["Anime".into()],
+            excluded_tags: vec!["Retro".into()],
             page: 3,
         };
         let url = browse_url(&q);
@@ -410,7 +410,7 @@ mod tests {
         assert!(url.contains("&searchtext=neon%20city%20%26%20rain"));
         assert!(url.contains("&requiredtags%5B%5D=Scene"));
         assert!(url.contains("&requiredtags%5B%5D=2560%20x%201440"));
-        assert!(url.contains("&excludedtags%5B%5D=Anime"));
+        assert!(url.contains("&excludedtags%5B%5D=Retro"));
         assert_eq!(url.matches("requiredtags").count(), 2);
         assert!(crate::url::check_url(&url).is_ok());
 
@@ -506,7 +506,7 @@ mod tests {
     #[test]
     fn validates_workshop_ids_and_launch_targets() {
         assert!(is_workshop_id("1"));
-        assert!(is_workshop_id("3085606089"));
+        assert!(is_workshop_id("2718281828"));
         for bad in [
             "",
             "0",

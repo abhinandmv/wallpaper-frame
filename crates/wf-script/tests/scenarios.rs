@@ -1,3 +1,5 @@
+//! End-to-end checks of the script host, grouped by the API area a wallpaper script touches.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -5,393 +7,463 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, json};
 use wf_script::*;
 
-fn host() -> ScriptHost {
-    ScriptHost::new(HostOptions::default()).expect("host")
+type Captured = Rc<RefCell<Vec<(LogLevel, String)>>>;
+
+fn new_host() -> ScriptHost {
+    ScriptHost::new(HostOptions::default()).expect("script host should start")
 }
 
-type Lines = Rc<RefCell<Vec<(LogLevel, String)>>>;
-
-fn host_with_log() -> (ScriptHost, Lines) {
-    let lines: Lines = Rc::default();
-    let sink = lines.clone();
-    let opts = HostOptions { log: Rc::new(move |l, m| sink.borrow_mut().push((l, m.to_string()))), ..Default::default() };
-    (ScriptHost::new(opts).expect("host"), lines)
+fn logged_host(opts: HostOptions) -> (ScriptHost, Captured) {
+    let captured: Captured = Rc::default();
+    let sink = captured.clone();
+    let log: LogFn = Rc::new(move |level, msg| sink.borrow_mut().push((level, msg.to_owned())));
+    (ScriptHost::new(HostOptions { log, ..opts }).expect("script host should start"), captured)
 }
 
-fn frame(dt: f64, t: f64) -> FrameInput<'static> {
-    FrameInput { frametime: dt, runtime: t, ..Default::default() }
+fn tick(dt: f64, at: f64) -> FrameInput<'static> {
+    FrameInput { frametime: dt, runtime: at, ..Default::default() }
 }
 
-fn layer(name: &str) -> LayerState {
-    LayerState { name: name.into(), ..Default::default() }
+fn named(name: &str) -> LayerState {
+    LayerState { name: name.to_owned(), ..Default::default() }
 }
 
-fn num(h: &ScriptHost, id: ScriptId) -> f64 {
-    h.value(id).and_then(Value::as_f64).expect("number value")
+fn number_of(host: &ScriptHost, id: ScriptId) -> f64 {
+    match host.value(id) {
+        Some(Value::Number(n)) => *n,
+        other => panic!("expected a number, found {other:?}"),
+    }
 }
 
-fn text(h: &ScriptHost, id: ScriptId) -> String {
-    h.value(id).and_then(Value::as_str).expect("text value").to_string()
+fn string_of(host: &ScriptHost, id: ScriptId) -> String {
+    match host.value(id) {
+        Some(Value::Text(s)) => s.clone(),
+        other => panic!("expected text, found {other:?}"),
+    }
 }
+
+fn logged(captured: &Captured, level: LogLevel, needle: &str) -> bool {
+    captured.borrow().iter().any(|(l, m)| *l == level && m.contains(needle))
+}
+
+// ---------------------------------------------------------------------------
+// Script properties and user-property bindings
+// ---------------------------------------------------------------------------
 
 #[test]
-fn clock_text_follows_local_time_and_user_bound_options() {
+fn date_stamp_reads_bound_properties_and_follows_user_changes() {
     let src = r#"
 'use strict';
 export var scriptProperties = createScriptProperties()
-    .addCheckbox({ name: 'twentyFour', value: false })
-    .addCheckbox({ name: 'seconds', value: false })
-    .addText({ name: 'sep', value: '.' })
+    .addCheckbox({ name: 'withYear', value: true })
+    .addCheckbox({ name: 'zeroPad', value: false })
+    .addText({ name: 'joiner', value: '-' })
     .finish();
-const pad = (n) => String(n).padStart(2, '0');
+function part(n) { return scriptProperties.zeroPad ? String(n).padStart(2, '0') : String(n); }
 export function update() {
-    const now = new Date();
-    let h = now.getHours();
-    if (!scriptProperties.twentyFour) h = h % 12 || 12;
-    let s = pad(h) + scriptProperties.sep + pad(now.getMinutes());
-    if (scriptProperties.seconds) s += scriptProperties.sep + pad(now.getSeconds());
-    return s;
+    const d = new Date();
+    const bits = [part(d.getDate()), part(d.getMonth() + 1)];
+    if (scriptProperties.withYear) bits.push(String(d.getFullYear()));
+    return bits.join(scriptProperties.joiner);
 }
 "#;
-    let mut user = Map::new();
-    user.insert("clock_24h".into(), json!({ "type": "bool", "value": true }));
-    let mut h = ScriptHost::new(HostOptions { user_properties: user, ..Default::default() }).unwrap();
-    let bindings = json!({ "sep": ":", "seconds": { "user": "clock_seconds", "value": true }, "twentyFour": { "user": "clock_24h", "value": false } });
-    let id = h.add_script("Clock", "text", src, Value::Text("--".into()), Some(&bindings)).unwrap();
-    h.update(&frame(1.0 / 60.0, 0.0));
-    let t = text(&h, id);
-    assert_eq!(t.len(), 8, "HH:MM:SS expected, got {t}");
-    assert_eq!((&t[2..3], &t[5..6]), (":", ":"));
-    assert!(t[0..2].parse::<u32>().unwrap() < 24);
-    assert!(t[3..5].parse::<u32>().unwrap() < 60);
-    assert!(!h.needs().audio);
+    // The wallpaper's own setting wins over the default written in the binding.
+    let mut wallpaper = Map::new();
+    wallpaper.insert("stamp_pad".into(), json!({ "type": "bool", "value": true }));
+    let mut h = ScriptHost::new(HostOptions { user_properties: wallpaper, ..Default::default() }).unwrap();
+    let bindings = json!({
+        "joiner": "/",
+        "withYear": { "user": "stamp_year", "value": true },
+        "zeroPad": { "user": "stamp_pad", "value": false },
+    });
+    let id = h.add_script("Stamp", "text", src, Value::Text("?".into()), Some(&bindings)).unwrap();
+    h.update(&tick(0.02, 0.02));
 
-    // A user-property change re-binds the linked script property.
-    let mut change = Map::new();
-    change.insert("clock_seconds".into(), json!(false));
-    h.set_user_properties(&change);
-    h.update(&frame(1.0 / 60.0, 1.0 / 60.0));
-    assert_eq!(text(&h, id).len(), 5, "HH:MM expected after turning seconds off");
+    let shown = string_of(&h, id);
+    let pieces: Vec<&str> = shown.split('/').collect();
+    let [day, month, year] = pieces[..] else { panic!("day/month/year wanted, got {shown:?}") };
+    assert!(day.len() == 2 && month.len() == 2, "zero padding comes from the user setting: {shown:?}");
+    assert!((1..=31).contains(&day.parse::<u32>().unwrap()));
+    assert!((1..=12).contains(&month.parse::<u32>().unwrap()));
+    assert!(year.parse::<u32>().unwrap() >= 2024);
+    assert!(!h.needs().audio, "no audio buffers were registered");
+
+    let mut toggled = Map::new();
+    toggled.insert("stamp_year".into(), json!(false));
+    h.set_user_properties(&toggled);
+    h.update(&tick(0.02, 0.04));
+    assert_eq!(string_of(&h, id).matches('/').count(), 1, "year dropped once the user turns it off");
 }
 
 #[test]
-fn top_level_scopes_are_isolated_and_flicker_varies() {
-    let flicker = r#"
-'use strict';
-export var scriptProperties = createScriptProperties()
-    .addSlider({ name: 'rate', value: 1 })
-    .addSlider({ name: 'low', value: 0 })
-    .addSlider({ name: 'high', value: 1 })
-    .finish();
-let base, step = 0, timer = 0, from = 0, to = 0;
-export function init(v) { base = v; }
-export function update() {
-    timer -= engine.frametime * scriptProperties.rate;
-    if (timer <= 0) {
-        step++;
-        from = to;
-        to = Math.abs(Math.sin(step * 91.345) * 4375.85) % 1;
-        timer = 0.1;
-    }
-    const k = from + (to - from) * (1 - timer / 0.1);
-    return base + scriptProperties.low + k * (scriptProperties.high - scriptProperties.low);
-}
+fn two_scripts_with_the_same_globals_keep_separate_state() {
+    let adder = r#"
+export var scriptProperties = createScriptProperties().addSlider({ name: 'gain', value: 3 }).finish();
+let total = 0;
+export function update() { total += scriptProperties.gain; return total; }
 "#;
-    // Same top-level names, different meaning: must not clobber the first script.
-    let other = r#"
-export var scriptProperties = createScriptProperties().addText({ name: 'rate', value: 'text!' }).finish();
-let base = 'mine';
-export function update() { return scriptProperties.rate + base; }
+    let shouter = r#"
+export var scriptProperties = createScriptProperties().addText({ name: 'gain', value: 'loud' }).finish();
+let total = 'x';
+export function update() { total += '!'; return scriptProperties.gain + total; }
 "#;
-    let mut h = host();
-    let a = h.add_script("Glow", "alpha", flicker, Value::Number(1.0), Some(&json!({ "rate": 0.5, "high": 0.5 }))).unwrap();
-    let b = h.add_script("Label", "text", other, Value::Text(String::new()), None).unwrap();
-    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
-    for i in 0..120 {
-        h.update(&frame(1.0 / 60.0, i as f64 / 60.0));
-        let v = num(&h, a);
-        assert!(v.is_finite());
-        lo = lo.min(v);
-        hi = hi.max(v);
+    let mut h = new_host();
+    let a = h.add_script("Meter", "alpha", adder, Value::Number(0.0), Some(&json!({ "gain": 2 }))).unwrap();
+    let b = h.add_script("Banner", "text", shouter, Value::Text(String::new()), None).unwrap();
+    for step in 1..=3 {
+        h.update(&tick(0.05, step as f64 * 0.05));
     }
-    assert!(hi > lo + 0.01, "flicker should move: {lo}..{hi}");
-    assert!(lo >= 1.0 && hi <= 1.5);
-    assert_eq!(text(&h, b), "text!mine");
+    assert_eq!((number_of(&h, a), string_of(&h, b)), (6.0, "loudx!!!".to_owned()));
 }
 
 #[test]
-fn audio_reactive_alpha_fades_in_after_timeout() {
+fn sliders_shape_a_frame_driven_wobble() {
     let src = r#"
 'use strict';
-import * as WEMath from 'WEMath';
-const bands = engine.registerAudioBuffers(engine.AUDIO_RESOLUTION_16);
-let loud = false, target = 0, speed = 0, cancel;
-const level = () => bands.average.reduce((a, b) => a + b, 0) / bands.resolution;
-export function init() { loud = level() > 0.1; target = loud ? 1 : 0; return target; }
-export function update(value) {
-    const now = level() > 0.1;
-    if (now !== loud) {
-        loud = now;
-        if (cancel) cancel();
-        cancel = engine.setTimeout(() => { target = loud ? 1 : 0; speed = 6; }, 50);
-    }
-    return WEMath.clamp(WEMath.mix(value, target, Math.min(1, speed * engine.frametime)), 0, 1);
+export var scriptProperties = createScriptProperties()
+    .addSlider({ name: 'speed', value: 1 })
+    .addSlider({ name: 'floor', value: 0 })
+    .addSlider({ name: 'ceiling', value: 1 })
+    .finish();
+let start = 0, phase = 0;
+export function init(v) { start = v; }
+export function update() {
+    phase += engine.frametime * scriptProperties.speed;
+    const w = 0.5 + 0.5 * Math.sin(phase * Math.PI * 2);
+    return start * (scriptProperties.floor + w * (scriptProperties.ceiling - scriptProperties.floor));
 }
 "#;
-    let mut h = host();
-    let id = h.add_script("Pulse", "alpha", src, Value::Number(1.0), None).unwrap();
+    let mut h = new_host();
+    let id = h.add_script("Halo", "alpha", src, Value::Number(2.0), Some(&json!({ "speed": 0.75, "floor": 0.25 }))).unwrap();
+    let samples: Vec<f64> = (1..=90)
+        .map(|i| {
+            h.update(&tick(1.0 / 30.0, i as f64 / 30.0));
+            number_of(&h, id)
+        })
+        .collect();
+    let lowest = samples.iter().copied().fold(f64::INFINITY, f64::min);
+    let highest = samples.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(samples.iter().all(|v| (0.5 - 1e-9..=2.0 + 1e-9).contains(v)), "out of slider range: {samples:?}");
+    assert!(lowest < 0.6 && highest > 1.9, "wobble should sweep the range, saw {lowest}..{highest}");
+}
+
+// ---------------------------------------------------------------------------
+// Audio buffers, timers and WEMath helpers
+// ---------------------------------------------------------------------------
+
+#[test]
+fn audio_peak_arms_a_delayed_fade_and_silence_undoes_it() {
+    let src = r#"
+'use strict';
+import { mix, saturate } from 'WEMath';
+const spectrum = engine.registerAudioBuffers(engine.AUDIO_RESOLUTION_32);
+let lit = false, goal = 0, rate = 0, pending = null;
+function peak() {
+    let m = 0;
+    for (let i = 0; i < spectrum.resolution; i++) m = Math.max(m, spectrum.left[i], spectrum.right[i]);
+    return m;
+}
+export function init() { lit = peak() > 0.25; goal = lit ? 1 : 0; return goal; }
+export function update(current) {
+    const hot = peak() > 0.25;
+    if (hot !== lit) {
+        lit = hot;
+        if (pending !== null) engine.clearTimeout(pending);
+        pending = engine.setTimeout(() => { goal = lit ? 1 : 0; rate = 4; pending = null; }, 120);
+    }
+    return saturate(mix(current, goal, Math.min(1, rate * engine.frametime)));
+}
+"#;
+    let mut h = new_host();
+    let id = h.add_script("Beacon", "alpha", src, Value::Number(0.9), None).unwrap();
     assert!(h.needs().audio);
-    assert!(num(&h, id) < 0.01, "silent init should be 0");
-    let spectrum = [0.6f32; 64];
-    for i in 1..=60 {
-        h.update(&FrameInput { audio_left: &spectrum, audio_right: &spectrum, ..frame(1.0 / 60.0, i as f64 / 60.0) });
+    assert_eq!(h.value(id), Some(&Value::Number(0.0)), "init runs before any audio arrives");
+
+    let (left, right) = ([0.4f32; 128], [0.1f32; 128]);
+    for i in 1..=45 {
+        h.update(&FrameInput { audio_left: &left, audio_right: &right, ..tick(1.0 / 60.0, i as f64 / 60.0) });
     }
-    assert!(num(&h, id) > 0.5, "alpha should rise with audio, got {}", num(&h, id));
-    // Silence again: after the timer, it fades back down.
-    for i in 61..=180 {
-        h.update(&frame(1.0 / 60.0, i as f64 / 60.0));
+    let bright = number_of(&h, id);
+    assert!(bright > 0.8, "loud input should fade the beacon in, got {bright}");
+
+    for i in 46..=165 {
+        h.update(&tick(1.0 / 60.0, i as f64 / 60.0));
     }
-    assert!(num(&h, id) < 0.2, "alpha should fall in silence, got {}", num(&h, id));
+    let dim = number_of(&h, id);
+    assert!(dim < 0.05, "two quiet seconds should fade it out, got {dim}");
+
+    h.remove_script(id);
+    assert!(!h.needs().audio, "removing the only listener releases its buffers");
+}
+
+// ---------------------------------------------------------------------------
+// Runtime guards: time budget, exceptions, memory cap
+// ---------------------------------------------------------------------------
+
+#[test]
+fn endless_update_is_cut_off_and_neighbours_continue() {
+    let (mut h, captured) = logged_host(HostOptions::default());
+    let stuck = h.add_script("Freezer", "alpha", "export function update(v) { let i = 0; while (true) { i++; } }", Value::Number(0.3), None).unwrap();
+    let ticker = h.add_script("Ticker", "alpha", "let n = 0; export function update() { n += 2; return n; }", Value::Number(0.0), None).unwrap();
+
+    let started = Instant::now();
+    h.update(&tick(0.02, 0.02));
+    assert!(started.elapsed() < Duration::from_secs(1), "budget not enforced: {:?}", started.elapsed());
+    assert!(!h.is_enabled(stuck));
+    assert_eq!(h.value(stuck), Some(&Value::Number(0.3)), "a cut-off script keeps what it had");
+    assert!(h.error(stuck).is_some_and(|e| e.contains("interrupted")), "{:?}", h.error(stuck));
+    assert!(logged(&captured, LogLevel::Error, "Freezer.alpha"));
+
+    let started = Instant::now();
+    h.update(&tick(0.02, 0.04));
+    assert!(started.elapsed() < Duration::from_millis(100), "the disabled script ran again");
+    assert_eq!(number_of(&h, ticker), 4.0);
+
+    let rejected = h.add_script("Freezer2", "alpha", "for (;;) {}\nexport function update(v) { return v; }", Value::Number(0.0), None);
+    assert!(rejected.is_err(), "a top level that never returns must fail to load");
 }
 
 #[test]
-fn runaway_loop_is_aborted_and_only_that_script_is_disabled() {
-    let (mut h, log) = host_with_log();
-    let bad = h.add_script("Spin", "alpha", "export function update(v) { for (;;) {} }", Value::Number(0.75), None).unwrap();
-    let good = h.add_script("Count", "alpha", "let n = 0; export function update() { return ++n; }", Value::Number(0.0), None).unwrap();
-
-    let t = Instant::now();
-    h.update(&frame(0.016, 0.016));
-    assert!(t.elapsed() < Duration::from_millis(1000), "interrupt took {:?}", t.elapsed());
-    assert_eq!(num(&h, bad), 0.75, "faulted script keeps its last value");
-    assert!(!h.is_enabled(bad));
-    assert!(h.error(bad).unwrap().contains("interrupted"), "{:?}", h.error(bad));
-    assert!(log.borrow().iter().any(|(l, m)| *l == LogLevel::Error && m.contains("Spin.alpha")));
-
-    let t = Instant::now();
-    h.update(&frame(0.016, 0.032));
-    assert!(t.elapsed() < Duration::from_millis(50), "disabled script must be skipped");
-    assert_eq!(num(&h, good), 2.0, "other scripts keep running");
-
-    // A runaway top level is rejected at load time.
-    let err = h.add_script("Spin2", "alpha", "while (true) {}\nexport function update(v) { return v; }", Value::Number(0.0), None);
-    assert!(err.is_err());
-}
-
-#[test]
-fn exceptions_are_reported_with_layer_and_property() {
-    let (mut h, log) = host_with_log();
+fn thrown_errors_and_bad_syntax_name_the_layer_and_property() {
+    let (mut h, captured) = logged_host(HostOptions::default());
     let id = h
-        .add_script("Title", "text", "export function update(v) { return undefinedThing.x; }", Value::Text("t".into()), None)
+        .add_script("Caption", "text", "export function update(v) { throw new Error('boom ' + v); }", Value::Text("hi".into()), None)
         .unwrap();
-    h.update(&frame(0.016, 0.016));
+    h.update(&tick(0.02, 0.02));
     assert!(!h.is_enabled(id));
-    assert!(h.error(id).unwrap().contains("undefinedThing"));
-    assert!(log.borrow().iter().any(|(_, m)| m.contains("Title.text")));
-    let syntax = h.add_script("Broken", "alpha", "export function update( {", Value::Number(1.0), None);
-    assert!(syntax.unwrap_err().contains("Broken.alpha"));
+    assert!(h.error(id).is_some_and(|e| e.contains("boom hi")), "{:?}", h.error(id));
+    assert!(logged(&captured, LogLevel::Error, "Caption.text"));
+
+    let message = h.add_script("Glitch", "alpha", "export function update(v) { return v +; }", Value::Number(1.0), None).unwrap_err();
+    assert!(message.contains("Glitch.alpha"), "{message}");
 }
 
 #[test]
-fn memory_hog_is_stopped_without_killing_the_host() {
-    // Generous time budget so the memory cap is what stops it.
-    let opts = HostOptions { memory_limit: 16 << 20, call_budget: Duration::from_secs(20), log: Rc::new(|_, _| {}), ..Default::default() };
+fn runaway_allocation_hits_the_heap_cap_and_the_host_survives() {
+    // A long time budget, so the heap cap is the guard that trips.
+    let opts = HostOptions { memory_limit: 24 << 20, call_budget: Duration::from_secs(20), log: Rc::new(|_, _| {}), ..Default::default() };
     let mut h = ScriptHost::new(opts).unwrap();
-    let hog = h
-        .add_script("Hog", "alpha", "const a = []; export function update(v) { for (;;) a.push(new Array(1e5).fill(1)); }", Value::Number(1.0), None)
-        .unwrap();
-    h.update(&frame(0.016, 0.016));
-    assert!(!h.is_enabled(hog));
-    assert!(h.error(hog).unwrap().contains("memory"), "{:?}", h.error(hog));
-    let ok = h.add_script("Fine", "alpha", "export function update() { return 0.5; }", Value::Number(1.0), None).unwrap();
-    h.update(&frame(0.016, 1.0));
-    assert_eq!(num(&h, ok), 0.5);
+    let src = "const keep = []; export function update(v) { while (true) keep.push(new Float64Array(1 << 16)); }";
+    let greedy = h.add_script("Greedy", "alpha", src, Value::Number(1.0), None).unwrap();
+    h.update(&tick(0.02, 0.02));
+    assert!(!h.is_enabled(greedy));
+    assert!(h.error(greedy).is_some_and(|e| e.contains("memory")), "{:?}", h.error(greedy));
+
+    let survivor = h.add_script("Survivor", "alpha", "export function update() { return 0.25; }", Value::Number(1.0), None).unwrap();
+    h.update(&tick(0.02, 0.5));
+    assert_eq!(number_of(&h, survivor), 0.25);
 }
 
+// ---------------------------------------------------------------------------
+// Cursor events, cross-layer access and localStorage
+// ---------------------------------------------------------------------------
+
 #[test]
-fn cursor_down_drives_cross_layer_changes_and_storage() {
+fn clicks_toggle_another_layer_and_persist_a_counter() {
     let src = r#"
 'use strict';
-let vy = 0, pos, runner, jumper;
+let lamp, self, clicks = 0;
 export function init() {
-    runner = thisLayer;
-    jumper = thisScene.getLayer('jumper');
-    pos = thisLayer.origin;
-    localStorage.set('best', { score: 7, at: new Vec2(1, 2) });
+    self = thisLayer;
+    lamp = thisScene.getLayer('lamp');
+    const saved = localStorage.get('clicks');
+    clicks = saved ? saved.count : 0;
 }
 export function cursorDown(e) {
-    if (runner.visible && e.worldPosition.x > 100) {
-        vy = 600;
-        runner.visible = false;
-        jumper.visible = true;
-    }
+    if (e.worldPosition.y < 50) return;
+    clicks++;
+    lamp.visible = !lamp.visible;
+    const o = self.origin;
+    o.x -= 25;
+    self.origin = o;
+    localStorage.set('clicks', { count: clicks, where: new Vec2(e.worldPosition.x, e.worldPosition.y) });
 }
-export function update() {
-    if (vy > 1) { pos.y += vy * engine.frametime; vy *= 0.5; }
-    jumper.origin = pos;
-    runner.origin = pos;
-}
+export function update() { lamp.alpha = lamp.visible ? 1 : 0.2; }
 "#;
-    let mut h = ScriptHost::new(HostOptions { storage: json!({ "global": { "old": 1 } }), ..Default::default() }).unwrap();
-    h.register_layer(&LayerState { origin: [100.0, 20.0, 0.0], ..layer("runner") });
-    h.register_layer(&LayerState { origin: [60.0, 60.0, 0.0], visible: false, ..layer("jumper") });
-    let id = h.add_script("runner", "visible", src, Value::Bool(true), None).unwrap();
-    assert!(h.needs().cursor);
-    assert!(!h.needs().media);
+    let saved = json!({ "global": { "clicks": { "count": 4 }, "theme": "dark" } });
+    let mut h = ScriptHost::new(HostOptions { storage: saved, ..Default::default() }).unwrap();
+    h.register_layer(&LayerState { origin: [200.0, 10.0, 0.0], ..named("switch") });
+    h.register_layer(&named("lamp"));
+    let id = h.add_script("switch", "visible", src, Value::Bool(true), None).unwrap();
+    let needs = h.needs();
+    assert!(needs.cursor && !needs.media);
 
-    // A click outside the hot zone does nothing.
-    h.dispatch_cursor(&CursorEvent { kind: CursorKind::Down, world: [10.0, 0.0, 0.0], screen: [10.0, 10.0], layer: None });
+    let press = |x: f64, y: f64, layer: Option<&str>| CursorEvent {
+        kind: CursorKind::Down,
+        world: [x, y, 0.0],
+        screen: [x, y],
+        layer: layer.map(str::to_owned),
+    };
+
+    h.dispatch_cursor(&press(300.0, 10.0, None));
+    assert_eq!(h.drain_layer_changes().len(), 0, "presses below the line are ignored");
+
+    h.dispatch_cursor(&press(300.0, 80.0, None));
+    let changed = h.drain_layer_changes();
+    assert!(!changed["lamp"].visible);
+    assert_eq!(changed["switch"].origin, [175.0, 10.0, 0.0]);
+
+    h.update(&tick(0.05, 0.05));
+    assert_eq!(h.drain_layer_changes()["lamp"].alpha, 0.2);
+    assert_eq!(h.value(id), Some(&Value::Bool(true)), "an update without a return value leaves the property alone");
+
+    // Aimed at a layer this script is not attached to: nothing happens.
+    h.dispatch_cursor(&press(300.0, 80.0, Some("lamp")));
     assert!(h.drain_layer_changes().is_empty());
 
-    h.dispatch_cursor(&CursorEvent { kind: CursorKind::Down, world: [150.0, 90.0, 0.0], screen: [150.0, 90.0], layer: None });
-    let changes = h.drain_layer_changes();
-    assert!(!changes["runner"].visible);
-    assert!(changes["jumper"].visible);
-
-    h.update(&frame(1.0 / 30.0, 1.0 / 30.0));
-    let changes = h.drain_layer_changes();
-    assert!(changes["jumper"].origin[1] > 30.0, "jumper should rise: {:?}", changes["jumper"].origin);
-    assert_eq!(changes["jumper"].origin, changes["runner"].origin);
-    assert_eq!(h.value(id), Some(&Value::Bool(true)), "update returning nothing keeps the value");
-
-    // Layer-targeted events only reach scripts on that layer.
-    h.dispatch_cursor(&CursorEvent { kind: CursorKind::Down, world: [150.0, 90.0, 0.0], screen: [0.0, 0.0], layer: Some("elsewhere".into()) });
-
-    let stored = h.storage();
-    assert_eq!(stored["global"]["best"]["score"], json!(7));
-    assert_eq!(stored["global"]["best"]["at"]["y"].as_f64(), Some(2.0));
-    assert_eq!(stored["global"]["old"], json!(1));
+    let store = h.storage();
+    assert_eq!(store["global"]["clicks"]["count"], json!(5));
+    assert_eq!(store["global"]["clicks"]["where"]["y"].as_f64(), Some(80.0));
+    assert_eq!(store["global"]["theme"], json!("dark"), "unrelated saved keys survive");
 }
 
+// ---------------------------------------------------------------------------
+// Media integration listeners
+// ---------------------------------------------------------------------------
+
 #[test]
-fn media_events_reach_listeners_and_layers_cross_reference() {
-    let now_playing = r#"
-'use strict';
-let line = '';
-export function update() { return line; }
-export function mediaPropertiesChanged(e) { line = e.artist + ' - ' + e.title; }
-export function mediaPlaybackChanged(e) { if (e.state === MediaPlaybackEvent.PLAYBACK_PAUSED) line += ' (paused)'; }
+fn media_listeners_build_track_and_progress_lines() {
+    let track = r#"
+let who = '?', what = '?', state = 'stopped';
+export function mediaPropertiesChanged(e) { who = e.albumArtist || e.artist; what = e.title; }
+export function mediaPlaybackChanged(e) {
+    state = e.state === MediaPlaybackEvent.PLAYBACK_PLAYING ? 'playing'
+        : e.state === MediaPlaybackEvent.PLAYBACK_STOPPED ? 'stopped' : 'paused';
+}
+export function update() { return `${what} by ${who} [${state}]`; }
 "#;
-    let timeline = r#"
-let s = 'idle';
-export function mediaStatusChanged(e) { if (e.enabled) s = 'on'; }
-export function mediaTimelineChanged(e) { s = Math.round(e.position) + '/' + Math.round(e.duration); }
-export function mediaThumbnailChanged(e) { if (e.hasThumbnail) s += ' #' + Math.round(e.primaryColor.multiply(255).x); }
-export function update() { return s; }
+    let progress = r#"
+let out = 'off';
+export function mediaStatusChanged(e) { out = e.enabled ? 'ready' : 'off'; }
+export function mediaTimelineChanged(e) { out = Math.floor(100 * e.position / e.duration) + '%'; }
+export function mediaThumbnailChanged(e) { if (e.hasThumbnail) out += ' g' + Math.round(e.secondaryColor.y * 10); }
+export function update() { return out; }
 "#;
-    let reader = "export function update() { const o = thisScene.getLayer('Now Playing'); return o ? o.alpha : -1; }";
-    let mut h = host();
-    h.register_layer(&LayerState { alpha: 0.42, ..layer("Now Playing") });
-    let np = h.add_script("Now Playing", "text", now_playing, Value::Text("x".into()), None).unwrap();
-    let tl = h.add_script("Timeline", "text", timeline, Value::Text(String::new()), None).unwrap();
-    let rd = h.add_script("Reader", "alpha", reader, Value::Number(1.0), None).unwrap();
-    assert!(h.needs().media);
+    let probe = "export function update() { const t = thisScene.getLayer('Track'), m = thisScene.getLayer('Missing'); return m ? -1 : t.alpha * 2; }";
+
+    let mut h = new_host();
+    h.register_layer(&LayerState { alpha: 0.3, ..named("Track") });
+    let t = h.add_script("Track", "text", track, Value::Text(String::new()), None).unwrap();
+    let p = h.add_script("Progress", "text", progress, Value::Text(String::new()), None).unwrap();
+    let r = h.add_script("Probe", "alpha", probe, Value::Number(0.0), None).unwrap();
+    let needs = h.needs();
+    assert!(needs.media && !needs.cursor);
 
     h.dispatch_media(&MediaEvent::Status { enabled: true });
-    h.update(&frame(0.016, 0.016));
-    assert_eq!(text(&h, tl), "on");
+    h.update(&tick(0.02, 0.02));
+    assert_eq!(string_of(&h, p), "ready");
+    assert_eq!(string_of(&h, t), "? by ? [stopped]");
 
-    h.dispatch_media(&MediaEvent::Properties(MediaProperties { artist: "Band".into(), title: "Song".into(), ..Default::default() }));
-    h.dispatch_media(&MediaEvent::Playback(PlaybackState::Paused));
-    h.dispatch_media(&MediaEvent::Timeline { position: 42.2, duration: 210.0 });
-    h.dispatch_media(&MediaEvent::Thumbnail { has_thumbnail: true, primary: [1.0, 0.0, 0.0], secondary: [0.0; 3], tertiary: [0.0; 3], text: [1.0; 3], high_contrast: [1.0; 3] });
-    h.update(&frame(0.016, 0.032));
-    assert_eq!(text(&h, np), "Band - Song (paused)");
-    assert_eq!(text(&h, tl), "42/210 #255");
-    assert!((num(&h, rd) - 0.42).abs() < 1e-9);
+    let props = MediaProperties { title: "Low Tide".into(), artist: "Harbor Lights".into(), album_artist: "Various".into(), ..Default::default() };
+    h.dispatch_media(&MediaEvent::Properties(props));
+    h.dispatch_media(&MediaEvent::Playback(PlaybackState::Playing));
+    h.dispatch_media(&MediaEvent::Timeline { position: 45.0, duration: 180.0 });
+    h.dispatch_media(&MediaEvent::Thumbnail { has_thumbnail: true, primary: [0.0; 3], secondary: [0.0, 0.5, 0.0], tertiary: [0.0; 3], text: [0.0; 3], high_contrast: [0.0; 3] });
+    h.update(&tick(0.02, 0.04));
+
+    assert_eq!(string_of(&h, t), "Low Tide by Various [playing]");
+    assert_eq!(string_of(&h, p), "25% g5");
+    assert!((number_of(&h, r) - 0.6).abs() < 1e-9, "probe read {}", number_of(&h, r));
 }
 
-#[test]
-fn texture_animation_set_frame_is_reported() {
-    let mut h = host();
-    h.register_layer(&LayerState { texture_frame_count: 4, texture_duration: 1.0, ..layer("digit") });
-    h.add_script("digit", "visible", "export function update(v) { thisLayer.getTextureAnimation().setFrame(2); return v; }", Value::Bool(true), None)
-        .unwrap();
-    assert!(!h.needs().cursor);
-    h.update(&frame(0.016, 0.016));
-    assert_eq!(h.drain_layer_changes()["digit"].texture_frame, 2);
-}
+// ---------------------------------------------------------------------------
+// Sprite-sheet (texture) animation control
+// ---------------------------------------------------------------------------
 
 #[test]
-fn texture_animation_stop_then_play_from_timer() {
+fn texture_animation_seek_stop_and_timed_restart() {
     let src = r#"
-let armed = false;
+let anim, phase = 0;
+export function init() { anim = thisLayer.getTextureAnimation(); anim.setFrame(7); }
 export function update(v) {
-    const anim = thisLayer.getTextureAnimation();
-    if (!armed) {
-        armed = true;
+    phase++;
+    if (phase === 1) {
         anim.stop();
-        if (anim.frameCount !== 8 || anim.duration !== 4) return false;
-        engine.setTimeout(() => anim.play(), 500);
+        engine.setTimeout(() => { anim.rate = 2; anim.play(); }, 250);
     }
-    return v;
+    return anim.frameCount === 10 && anim.duration === 2 ? v : false;
 }
 "#;
-    let mut h = host();
-    h.register_layer(&LayerState { texture_frame_count: 8, texture_duration: 4.0, ..layer("spark") });
-    let id = h.add_script("spark", "visible", src, Value::Bool(true), None).unwrap();
+    let mut h = new_host();
+    h.register_layer(&LayerState { texture_frame_count: 10, texture_duration: 2.0, ..named("coin") });
+    let id = h.add_script("coin", "visible", src, Value::Bool(true), None).unwrap();
+    let frame_now = |h: &mut ScriptHost| h.drain_layer_changes().get("coin").map(|l| l.texture_frame);
 
-    h.update(&frame(0.1, 0.1));
-    assert_eq!(h.value(id), Some(&Value::Bool(true)));
-    assert_eq!(h.drain_layer_changes()["spark"].texture_frame, 0);
+    assert_eq!(frame_now(&mut h), Some(7), "setFrame in init is reported");
 
-    h.update(&frame(0.2, 0.3));
-    assert!(h.drain_layer_changes().is_empty(), "still stopped before the timer");
+    h.update(&tick(0.1, 0.1));
+    assert_eq!(h.value(id), Some(&Value::Bool(true)), "frame count and duration come from the layer");
+    assert_eq!(frame_now(&mut h), Some(0), "stop rewinds to the first frame");
 
-    h.update(&frame(0.3, 0.6)); // timer fires -> play
-    h.drain_layer_changes();
-    h.update(&frame(1.5, 2.1)); // 1.5 s at 2 frames/s -> frame 3
-    assert_eq!(h.drain_layer_changes()["spark"].texture_frame, 3);
+    h.update(&tick(0.15, 0.25));
+    assert_eq!(frame_now(&mut h), None, "nothing moves while stopped");
+
+    h.update(&tick(0.15, 0.4)); // the 250 ms timer restarts it at double speed
+    frame_now(&mut h);
+    h.update(&tick(0.5, 0.9)); // 0.5 s x2 = 1 s into a 2 s, 10-frame sheet
+    assert_eq!(frame_now(&mut h), Some(5));
 }
 
+// ---------------------------------------------------------------------------
+// Engine, scene, math, vector and colour helpers
+// ---------------------------------------------------------------------------
+
 #[test]
-fn extended_api_surface_works() {
+fn helper_modules_and_engine_queries_answer_correctly() {
     let src = r#"
 'use strict';
-import * as WEMath from 'WEMath';
-import { Vec3 as V3, angleVector3, angleVector2 } from 'WEVector';
-import { rgb2hsv, hsv2rgb } from 'WEColor';
+import * as M from 'WEMath';
+import { Vec2 as P2, angleVector3, vectorAngle2 } from 'WEVector';
+import { rgb2hsv } from 'WEColor';
 export function init(value) {
-    shared.hello = 'world';
-    const checks = {
-        tod: engine.timeOfDay >= 0 && engine.timeOfDay < 1,
-        effect: thisLayer.getEffect('blur').visible === true,
-        anim: thisLayer.getAnimationLayer(0).isPlaying(),
-        initial: thisScene.getInitialLayer('Sky').origin.x === 5,
-        count: thisScene.getLayerCount() === 1 && thisScene.enumerateLayers()[0].name === 'Sky',
-        device: engine.isDesktopDevice() && engine.isLandscape() && !engine.isPortrait(),
-        res: engine.screenResolution.x === 1920 && engine.canvasSize.y === 1080,
-        fract: WEMath.fract(1.75) === 0.75,
-        deg: Math.abs(180 * WEMath.deg2rad - Math.PI) < 1e-12 && Math.abs(WEMath.rad2deg(Math.PI) - 180) < 1e-9,
-        smooth: WEMath.smoothStep(0, 1, 0.5) === 0.5,
-        clampVec: WEMath.clamp(new Vec2(-1, 3), 0, 1).equals(new Vec2(0, 1)),
-        angle3: angleVector3(new V3(0, 90, 0)).z > 0.99,
-        angle2: Math.abs(angleVector2(90).y - 1) < 1e-9,
-        vec: new Vec3(1, 2, 3).add(1).multiply(new Vec3(2)).dot(new Vec3(1, 0, 0)) === 4
-            && new Vec3(1, 0, 0).cross(new Vec3(0, 1, 0)).z === 1
-            && Math.abs(new Vec2('3 4').normalize().length() - 1) < 1e-12
-            && new Vec4(1).w === 1,
-        color: hsv2rgb(rgb2hsv(new Vec3(0.2, 0.4, 0.6))).distance(new Vec3(0.2, 0.4, 0.6)) < 1e-9
-            && WEColor.expandColor(WEColor.normalizeColor(new Vec3(255, 0, 0))).x === 255,
-        input: input.cursorWorldPosition.x === 0,
-        value: value.x === 5 && value.length() > 0,
-    };
-    const failed = Object.keys(checks).filter((k) => !checks[k]);
-    if (failed.length) { console.error('failed', failed); return -1; }
-    console.log('all good');
-    return new Vec3(42, 0, 0);
+    shared.greeting = 'hey';
+    const probes = [
+        ['timeOfDay', engine.timeOfDay >= 0 && engine.timeOfDay < 1],
+        ['effect', thisLayer.getEffect('glow').visible === true],
+        ['puppet', thisLayer.getAnimationLayer('idle').isPlaying() && thisLayer.getAnimationLayerCount() === 0],
+        ['initial', thisScene.getInitialLayer('Ground').scale.y === 3],
+        ['listing', thisScene.getLayerCount() === 1 && thisScene.enumerateLayers().map((l) => l.name).join() === 'Ground'],
+        ['device', !engine.isMobileDevice() && engine.isWallpaper() && engine.isPortrait() && !engine.isLandscape()],
+        ['screen', engine.screenResolution.y === 2560 && engine.canvasSize.x === 1440],
+        ['fract', M.fract(-0.25) === 0.75],
+        ['radians', Math.abs(M.deg2rad(90) - Math.PI / 2) < 1e-12 && Math.abs(M.PI * M.rad2deg - 180) < 1e-9],
+        ['smoothStep', M.smoothStep(0, 4, 1) === 0.15625],
+        ['remap', M.remap(5, 0, 10, 100, 200) === 150],
+        ['saturate', M.saturate(new Vec3(-2, 0.5, 9)).equals(new Vec3(0, 0.5, 1))],
+        ['pitchUp', angleVector3(new Vec3(90, 0, 0)).y > 0.999],
+        ['heading', Math.abs(vectorAngle2(new P2(0, -3)) + 90) < 1e-9],
+        ['vectors', new Vec3(3, 4, 0).length() === 5
+            && new P2(1, 1).multiply(3).add(new P2(1)).x === 4
+            && new Vec3(0, 1, 0).cross(new Vec3(0, 0, 1)).x === 1
+            && new Vec4(2, 3, 4, 5).z === 4
+            && new Vec3('1 2 3').y === 2],
+        ['colour', rgb2hsv(new Vec3(1, 0, 0)).equals(new Vec3(0, 1, 1))
+            && WEColor.normalizeColor(new Vec3(0, 51, 255)).z === 1
+            && WEColor.hsv2rgb(new Vec3(0, 0, 0.5)).x === 0.5],
+        ['input', input.cursorLeftDown === false],
+        ['value', value.y === 3 && value.length() > 0],
+    ];
+    const bad = probes.filter(([, ok]) => !ok).map(([name]) => name);
+    if (bad.length) throw new Error('probe failed: ' + bad.join(', '));
+    console.info('probes ok');
+    return new Vec3(7, 7, 7);
 }
 "#;
-    let reader = "export function update() { return shared.hello; }";
-    let (mut h, log) = host_with_log();
-    h.register_layer(&LayerState { origin: [5.0, 0.0, 0.0], ..layer("Sky") });
-    let id = h.add_script("Sky", "origin", src, Value::Vec3([5.0, 0.0, 0.0]), None).unwrap();
-    assert_eq!(h.value(id), Some(&Value::Vec3([42.0, 0.0, 0.0])), "log: {:?}", log.borrow());
-    assert!(log.borrow().iter().any(|(l, m)| *l == LogLevel::Info && m == "all good"));
-    let r = h.add_script("Sky", "text", reader, Value::Text(String::new()), None).unwrap();
-    h.update(&frame(0.016, 0.016));
-    assert_eq!(text(&h, r), "world");
+    let opts = HostOptions { screen_resolution: [1440.0, 2560.0], canvas_size: [1440.0, 2560.0], ..Default::default() };
+    let (mut h, captured) = logged_host(opts);
+    h.register_layer(&LayerState { scale: [1.0, 3.0, 1.0], ..named("Ground") });
+    let id = h.add_script("Ground", "scale", src, Value::Vec3([1.0, 3.0, 1.0]), None).unwrap();
+    assert_eq!(h.value(id), Some(&Value::Vec3([7.0; 3])), "error: {:?}", h.error(id));
+    assert!(logged(&captured, LogLevel::Info, "probes ok"));
+
+    let echo = h.add_script("Ground", "text", "export function update() { return shared.greeting + '!'; }", Value::Text(String::new()), None).unwrap();
+    h.update(&tick(0.02, 0.02));
+    assert_eq!(string_of(&h, echo), "hey!");
 }
+
+// ---------------------------------------------------------------------------
+// Scene graph, camera and video playback
+// ---------------------------------------------------------------------------
 
 #[test]
 fn scene_graph_playback_and_camera_apis() {
@@ -411,14 +483,14 @@ export function init() {
     return thisLayer.getParent().name + ' ' + world.m[12] + ',' + world.m[13] + ' ' + thisScene.getLayer('Old');
 }
 "#;
-    let mut h = host();
-    h.register_layer(&LayerState { origin: [100.0, 50.0, 0.0], scale: [2.0, 2.0, 1.0], ..layer("Root") });
-    h.register_layer(&layer("Old"));
-    h.register_layer(&layer("Music"));
-    h.register_layer(&LayerState { origin: [10.0, 0.0, 0.0], parent: Some("Root".into()), ..layer("Label") });
+    let mut h = new_host();
+    h.register_layer(&LayerState { origin: [100.0, 50.0, 0.0], scale: [2.0, 2.0, 1.0], ..named("Root") });
+    h.register_layer(&named("Old"));
+    h.register_layer(&named("Music"));
+    h.register_layer(&LayerState { origin: [10.0, 0.0, 0.0], parent: Some("Root".into()), ..named("Label") });
     h.set_camera(&CameraTransforms { eye: [0.0, 0.0, 5.0], center: [0.0; 3], up: [0.0, 1.0, 0.0] });
     let id = h.add_script("Label", "text", src, Value::Text(String::new()), None).unwrap();
-    assert_eq!(text(&h, id), "Root 120,50 null", "parent scale/offset should apply");
+    assert_eq!(string_of(&h, id), "Root 120,50 null", "parent scale/offset should apply");
 
     let ch = h.drain_layer_changes();
     let spawned = ch.values().find(|l| l.created_from.as_deref() == Some("models/spark.json")).expect("spawned layer");
@@ -439,13 +511,13 @@ let loops = 0;
 export function init() { thisLayer.getVideoTexture().addEndedCallback(() => { loops++; }); }
 export function update() { return loops; }
 "#;
-    let mut h = host();
+    let mut h = new_host();
     let id = h.add_script("Clip", "alpha", src, Value::Number(0.0), None).unwrap();
     h.notify_video_ended("Clip");
-    h.update(&frame(0.016, 0.016));
+    h.update(&tick(0.016, 0.016));
     h.notify_video_ended("Clip");
-    h.update(&frame(0.016, 0.032));
-    assert_eq!(num(&h, id), 2.0);
+    h.update(&tick(0.016, 0.032));
+    assert_eq!(number_of(&h, id), 2.0);
 }
 
 #[test]
@@ -456,16 +528,16 @@ export function init() { stop = engine.setInterval(() => n++, 100); }
 export function update() { if (n >= 5) stop(); return n; }
 export function destroy() { console.log('bye'); }
 "#;
-    let (mut h, log) = host_with_log();
+    let (mut h, captured) = logged_host(HostOptions::default());
     let id = h.add_script("Tick", "alpha", src, Value::Number(0.0), None).unwrap();
     for i in 1..=20 {
-        h.update(&frame(0.05, i as f64 * 0.05));
+        h.update(&tick(0.05, i as f64 * 0.05));
     }
-    assert_eq!(num(&h, id), 5.0, "interval should fire every 100 ms and stop at 5");
+    assert_eq!(number_of(&h, id), 5.0, "interval should fire every 100 ms and stop at 5");
     h.remove_script(id);
     assert!(h.value(id).is_none());
-    assert!(log.borrow().iter().any(|(_, m)| m == "bye"));
-    h.update(&frame(0.05, 2.0));
+    assert!(logged(&captured, LogLevel::Info, "bye"));
+    h.update(&tick(0.05, 2.0));
 }
 
 #[test]
@@ -482,16 +554,16 @@ export function update() {
     return `${video.getCurrentTime().toFixed(2)}/${video.duration} x${video.rate} loop=${video.loop}`;
 }
 "#;
-    let mut h = host();
-    h.register_layer(&layer("Clip"));
+    let mut h = new_host();
+    h.register_layer(&named("Clip"));
     let id = h.add_script("Clip", "text", src, Value::Text(String::new()), None).unwrap();
     let ch = h.drain_layer_changes();
     assert_eq!((ch["Clip"].video_rate, ch["Clip"].video_loop), (1.5, false));
     h.set_video_progress("Clip", 2.25, 9.5, true);
-    h.update(&frame(0.1, 0.5));
-    assert_eq!(text(&h, id), "2.25/9.5 x1.5 loop=false");
+    h.update(&tick(0.1, 0.5));
+    assert_eq!(string_of(&h, id), "2.25/9.5 x1.5 loop=false");
     assert!(h.drain_layer_changes().is_empty(), "progress reports do not mark the layer changed");
-    h.update(&frame(0.1, 1.5));
+    h.update(&tick(0.1, 1.5));
     assert_eq!(h.drain_layer_changes()["Clip"].video_rate, 0.0, "negative rates clamp to a stop");
 }
 
@@ -503,13 +575,13 @@ export function update() {
     if (!v.isPlaying()) v.play();
 }
 "#;
-    let mut h = host();
-    h.register_layer(&layer("Clip"));
+    let mut h = new_host();
+    h.register_layer(&named("Clip"));
     h.add_script("Clip", "angles", src, Value::Null, None).unwrap();
     h.drain_layer_changes();
     // the host says the clip ended and stopped
     h.set_video_progress("Clip", 4.0, 4.0, false);
-    h.update(&frame(0.1, 0.1));
+    h.update(&tick(0.1, 0.1));
     let ch = h.drain_layer_changes();
     assert!(ch["Clip"].playing, "the script restarted it");
 }

@@ -183,7 +183,7 @@ fn every_response_and_event_round_trips_through_json() {
 }
 
 #[test]
-fn wallpaper_keys_do_not_shift_when_items_are_added() {
+fn item_ids_stay_stable_as_the_library_grows() {
     let s = Scratch::new("keys");
     s.put("b/project.json", br#"{"title":"B","file":"b.mp4"}"#);
     s.put("loose.png", &bmp(4, 4));

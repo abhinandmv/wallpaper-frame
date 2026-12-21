@@ -244,12 +244,12 @@ fn user_setting_toggles_visibility_and_feeds_shader_values() {
 }
 
 #[test]
-fn scripted_text_layer_updates_when_the_script_changes_it() {
+fn text_redraws_after_its_script_swaps_the_string() {
     let scene = ortho(
         200,
         80,
         r#"{"id":31,"name":"Ticker","origin":"100 40 0","size":"180 60","pointsize":28,"color":"0.2 1 0.4",
-            "text":{"value":"--","script":"export function update(v) { return engine.runtime > 0.4 ? 'GO 42' : 'WAIT'; }"}}"#,
+            "text":{"value":"--","script":"export function update(v) { return engine.runtime > 0.4 ? 'LIVE 7' : 'HOLD'; }"}}"#,
     );
     let mut r = Pkg::new(&scene).load(200, 80, None);
     assert_eq!((r.report().text_layers, r.report().scripts_loaded), (1, 1));

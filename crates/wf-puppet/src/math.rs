@@ -377,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn trs_compose_decompose_inverse_round_trip() {
+    fn matrix_from_parts_splits_back_and_inverts() {
         let t = Transform {
             translation: Vec3::new(3.0, -7.5, 0.25),
             rotation: Quat::from_euler([0.3, -1.1, 2.4]),

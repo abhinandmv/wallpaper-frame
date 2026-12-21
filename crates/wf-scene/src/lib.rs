@@ -16,7 +16,7 @@ mod timeline;
 pub use coerce::{color, flag, integer, number, numbers, text, texts, vector};
 pub use material::{
     Bind, Effect, EffectStep, Material, MaterialPass, ModelDesc, RenderTarget, UserTexture,
-    apply_user_shader_values,
+    bind_user_settings,
 };
 pub use particle::{ChildSystem, ControlPoint, Emitter, EmitterShape, Module, ParticleSystem};
 pub use prop::{Prop, Script, UserBinding, UserValues};

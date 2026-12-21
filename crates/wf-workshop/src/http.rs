@@ -24,6 +24,12 @@ const HOST_INTERVAL: Duration = Duration::from_millis(1000);
 /// How long a GET response is reused.
 const CACHE_TTL: Duration = Duration::from_secs(300);
 const CACHE_MAX_ENTRIES: usize = 64;
+// WinHTTP timeouts (ms): fail fast on dead hosts, but give slow workshop mirrors a long
+// receive window so large item downloads are not cut between chunks.
+const RESOLVE_MS: i32 = 6_000;
+const CONNECT_MS: i32 = 9_000;
+const SEND_MS: i32 = 20_000;
+const RECEIVE_MS: i32 = 40_000;
 
 /// GETs `url` as text (cached for a few minutes).
 pub fn get_text(url: &str) -> Result<String, Error> {
@@ -233,7 +239,7 @@ fn send_once(target: &Target, post: bool, body: Option<&[u8]>) -> Result<(Respon
             PCWSTR::null(),
             0,
         ))?;
-        WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 30_000).map_err(net)?;
+        WinHttpSetTimeouts(session.0, RESOLVE_MS, CONNECT_MS, SEND_MS, RECEIVE_MS).map_err(net)?;
         WinHttpSetOption(
             Some(session.0),
             WINHTTP_OPTION_REDIRECT_POLICY,
