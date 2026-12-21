@@ -109,6 +109,10 @@ pub struct LayerState {
     pub playing: bool,
     /// Last seek requested through `getVideoTexture().setCurrentTime()` (or `stop()` → 0).
     pub video_time: Option<f64>,
+    /// Playback speed set through `getVideoTexture().rate` (1 = normal).
+    pub video_rate: f64,
+    /// `getVideoTexture().loop`: false stops on the last frame instead of starting over.
+    pub video_loop: bool,
     /// Set on layers made by `thisScene.createLayer(asset)`: the asset the host should spawn.
     pub created_from: Option<String>,
     /// `thisScene.destroyLayer()` was called: the host should remove the layer.
@@ -143,6 +147,8 @@ impl Default for LayerState {
             parent: None,
             playing: true,
             video_time: None,
+            video_rate: 1.0,
+            video_loop: true,
             created_from: None,
             destroyed: false,
             sort_index: None,
@@ -481,6 +487,13 @@ impl ScriptHost {
     /// A video layer reached its end: callbacks from `getVideoTexture().addEndedCallback` run on the next update.
     pub fn notify_video_ended(&mut self, layer: &str) {
         self.call_logged("videoEnded", (layer,));
+    }
+
+    /// Reports a video layer's playback position and clip length (seconds) and whether it is
+    /// playing (a clip that ends without looping stops), for `getVideoTexture().getCurrentTime()`,
+    /// `.duration` and `.isPlaying()`. Does not mark the layer changed.
+    pub fn set_video_progress(&mut self, layer: &str, position: f64, duration: f64, playing: bool) {
+        self.call_logged("videoProgress", (layer, position, duration, playing));
     }
 
     /// Tells scripts where the scene camera is.

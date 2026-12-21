@@ -66,6 +66,14 @@ pub struct VideoPlayer {
     pub frames_shown: u64,
     /// Scripts can pause and resume playback (`getVideoTexture().pause()`).
     pub playing: bool,
+    /// Playback speed (`getVideoTexture().rate`).
+    pub rate: f64,
+    /// Start over at the end (`getVideoTexture().loop`); otherwise hold the last frame.
+    pub looping: bool,
+    /// Clip length in seconds (0 when the container does not say).
+    duration: f64,
+    /// A non-looping clip reached its end and holds its last frame.
+    at_end: bool,
 }
 
 /// A source reader over in-memory MP4 bytes, video stream only, outputting `subtype`.
@@ -115,6 +123,18 @@ fn reader(mp4: &[u8], manager: Option<&IMFDXGIDeviceManager>, subtype: &windows_
     }
 }
 
+/// The clip length in seconds, from the container (0 when unknown).
+fn clip_seconds(reader: &IMFSourceReader) -> f64 {
+    // SAFETY: a plain attribute query on a live reader.
+    unsafe {
+        reader
+            .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
+            .ok()
+            .and_then(|v| u64::try_from(&v).ok())
+            .map_or(0.0, |hns| hns as f64 / 1e7)
+    }
+}
+
 fn plane(device: &ID3D11Device, nv12: &ID3D11Texture2D, format: DXGI_FORMAT, w: u32, h: u32) -> Result<Rc<GpuTexture>, RenderError> {
     let desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
         Format: format,
@@ -155,7 +175,7 @@ impl VideoPlayer {
         }
         let tex = Tex { texture: made(texture)?, srv: made(srv)?, rtv: None, width, height };
         let decode = Decode::Software { stride, pixels: Vec::new() };
-        Self::start(VideoPlayer { reader, tex, width, height, decode, clock: 0.0, next: 0.0, loop_base: 0.0, frames_shown: 0, playing: true }, ctx)
+        Self::start(VideoPlayer { reader, tex, width, height, decode, clock: 0.0, next: 0.0, loop_base: 0.0, frames_shown: 0, playing: true, rate: 1.0, looping: true, duration: 0.0, at_end: false }, ctx)
     }
 
     fn open_hardware(device: &ID3D11Device, ctx: &ID3D11DeviceContext, mp4: &[u8]) -> Result<VideoPlayer, RenderError> {
@@ -182,15 +202,35 @@ impl VideoPlayer {
         let planes = [plane(device, &nv12, DXGI_FORMAT_R8_UNORM, ew, eh)?, plane(device, &nv12, DXGI_FORMAT_R8G8_UNORM, ew / 2, eh / 2)?];
         let tex = render_target(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
         let decode = Decode::Hardware { nv12, planes, pending: false, yuv, _manager: manager };
-        Self::start(VideoPlayer { reader, tex, width, height, decode, clock: 0.0, next: 0.0, loop_base: 0.0, frames_shown: 0, playing: true }, ctx)
+        Self::start(VideoPlayer { reader, tex, width, height, decode, clock: 0.0, next: 0.0, loop_base: 0.0, frames_shown: 0, playing: true, rate: 1.0, looping: true, duration: 0.0, at_end: false }, ctx)
     }
 
     fn start(mut v: VideoPlayer, ctx: &ID3D11DeviceContext) -> Result<VideoPlayer, RenderError> {
+        v.duration = clip_seconds(&v.reader);
         if !v.decode_next(ctx)? {
             return Err(RenderError::Asset("video: no frames".into()));
         }
         v.upload(ctx);
         Ok(v)
+    }
+
+    /// Position in the clip, seconds.
+    pub fn position(&self) -> f64 {
+        if self.at_end { self.duration.max(self.next) } else { (self.clock - self.loop_base).max(0.0) }
+    }
+
+    /// Clip length in seconds (0 when unknown).
+    pub fn duration(&self) -> f64 {
+        self.duration
+    }
+
+    /// Starts or pauses playback; starting a clip that finished (without looping) restarts it.
+    pub fn set_playing(&mut self, ctx: &ID3D11DeviceContext, playing: bool) -> Result<(), RenderError> {
+        if playing && !self.playing && self.at_end {
+            self.seek(ctx, 0.0)?;
+        }
+        self.playing = playing;
+        Ok(())
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -292,6 +332,7 @@ impl VideoPlayer {
         unsafe { self.reader.SetCurrentPosition(&windows_core::GUID::zeroed(), &start).map_err(err)? };
         let target = seconds.max(0.0);
         self.loop_base = self.clock - target;
+        self.at_end = false;
         // the reader lands on the key frame before `target`: decode forward to the frame shown there
         let mut shown = false;
         for _ in 0..600 {
@@ -313,10 +354,10 @@ impl VideoPlayer {
     /// Returns true when the clip reached its end during this call.
     pub fn advance(&mut self, ctx: &ID3D11DeviceContext, dt: f32) -> Result<bool, RenderError> {
         let mut ended = false;
-        if dt <= 0.0 || !self.playing {
+        if dt <= 0.0 || !self.playing || self.at_end || self.rate <= 0.0 {
             return Ok(false);
         }
-        self.clock += f64::from(dt);
+        self.clock += f64::from(dt) * self.rate;
         let mut decoded = false;
         // decode samples until the next one is still in the future (bounded per call)
         for _ in 0..240 {
@@ -325,6 +366,12 @@ impl VideoPlayer {
             }
             if self.decode_next(ctx)? {
                 decoded = true;
+            } else if !self.looping {
+                // hold the last frame; the reader was rewound for a later play()
+                ended = true;
+                self.at_end = true;
+                self.playing = false;
+                break;
             } else {
                 // looped: the stream restarts where our clock is now
                 ended = true;

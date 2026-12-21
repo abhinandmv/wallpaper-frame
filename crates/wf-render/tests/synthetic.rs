@@ -919,3 +919,53 @@ fn hardware_and_software_video_decoding_agree() {
         assert!(c.max_diff <= 12, "frame {k}: max diff {}", c.max_diff);
     }
 }
+
+#[test]
+fn scripts_set_video_rate_and_loop_and_read_its_progress() {
+    let Some(mp4) = teal_amber_clip() else {
+        eprintln!("no H.264 encoder; skipping");
+        return;
+    };
+    // double speed: 0.3 s of scene time is 0.6 s of clip, already amber
+    let fast = "export function init(v) { thisLayer.getVideoTexture().rate = 2; return v; }
+        export function update(v) { return v; }";
+    let mut r = video_scene(&mp4, Some(fast));
+    r.update(0.3, &FrameInputs::default());
+    assert!(is_amber(at(&r.capture().unwrap(), 10, 10)), "rate 2: {:?}", at(&r.capture().unwrap(), 10, 10));
+
+    // no loop: the clip holds its last (amber) frame, then the script restarts it after 2 s
+    let once = "let video;
+        export function init(v) { video = thisLayer.getVideoTexture(); video.loop = false; return v; }
+        export function update(v) { if (engine.runtime > 2 && !video.isPlaying()) video.play(); return v; }";
+    let mut r = video_scene(&mp4, Some(once));
+    for _ in 0..13 {
+        r.update(0.1, &FrameInputs::default());
+    }
+    assert!(is_amber(at(&r.capture().unwrap(), 10, 10)), "held the last frame at 1.3 s");
+    for _ in 0..9 {
+        r.update(0.1, &FrameInputs::default());
+    }
+    assert!(is_teal(at(&r.capture().unwrap(), 10, 10)), "play() after the end restarts: {:?}", at(&r.capture().unwrap(), 10, 10));
+
+    // scripts see the real clip length and position: fade the layer to position / duration
+    let progress = "export function update(v) {
+            const video = thisLayer.getVideoTexture();
+            thisLayer.alpha = video.duration > 0 ? video.getCurrentTime() / video.duration : 0;
+            return v;
+        }";
+    let scene = ortho(20, 20, &format!(
+        r#"{{"id":62,"name":"Fader","image":"models/screen.json","origin":"10 10 0","size":"20 20","angles":{{"value":"0 0 0","script":{}}}}}"#,
+        serde_json::to_string(progress).unwrap()
+    ));
+    let mut r = Pkg::new(&scene)
+        .add("models/screen.json", r#"{"material":"materials/screen.json"}"#)
+        .add("materials/screen.json", r#"{"passes":[{"shader":"img","blending":"translucent","textures":["screen"]}]}"#)
+        .add("materials/screen.tex", tex(64, 64, &mp4, &[]))
+        .load(20, 20, None);
+    r.update(0.25, &FrameInputs::default());
+    r.update(0.0, &FrameInputs::default());
+    r.update(0.05, &FrameInputs::default());
+    // a quarter of a one-second clip in: teal at about 30% opacity over black
+    let px = at(&r.capture().unwrap(), 10, 10);
+    assert!(px[2] > 20 && px[2] < 110, "faded by progress: {px:?}");
+}

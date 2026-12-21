@@ -1643,6 +1643,14 @@ impl SceneRenderer {
                 Err(e) => self.report.warnings.push(e.to_string()),
             }
         }
+        // scripts read the real position and length (`getCurrentTime()`, `duration`)
+        if let Some(h) = &mut self.scripts {
+            for d in &self.drawables {
+                if let Some(v) = d.video.and_then(|i| self.videos.get(i)) {
+                    h.set_video_progress(&self.nodes[d.node].name, v.position(), v.duration(), v.playing);
+                }
+            }
+        }
     }
 
     fn cursor_world(&self) -> [f64; 3] {
@@ -1707,7 +1715,13 @@ impl SceneRenderer {
                 // video control: getVideoTexture().play / pause / stop / setCurrentTime
                 for v in self.drawables.iter().filter(|d| d.node == ni).filter_map(|d| d.video) {
                     let Some(player) = self.videos.get_mut(v) else { continue };
-                    player.playing = st.playing;
+                    player.rate = st.video_rate.max(0.0);
+                    player.looping = st.video_loop;
+                    if st.playing != player.playing
+                        && let Err(e) = player.set_playing(&self.ctx, st.playing)
+                    {
+                        self.report.warnings.push(e.to_string());
+                    }
                     if let Some(t) = st.video_time.filter(|_| st.video_time != before.video_time)
                         && let Err(e) = player.seek(&self.ctx, t)
                     {

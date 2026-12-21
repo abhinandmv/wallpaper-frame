@@ -162,7 +162,7 @@
   const DEFAULT_LAYER = {
     origin: [0, 0, 0], scale: [1, 1, 1], angles: [0, 0, 0], size: [0, 0], parallaxDepth: [1, 1], alpha: 1, visible: true,
     text: '', color: [1, 1, 1], alignment: 'center', horizontalAlign: 'center', verticalAlign: 'center',
-    parent: null, playing: true, videoTime: null, createdFrom: null, destroyed: false, sortIndex: null,
+    parent: null, playing: true, videoTime: null, videoRate: 1, videoLoop: true, createdFrom: null, destroyed: false, sortIndex: null,
     textureFrame: 0, textureFrameCount: 0, textureDuration: 0, effects: {},
   };
   const VEC_FIELDS = { origin: 3, scale: 3, angles: 3, size: 2, parallaxDepth: 2, color: 3 };
@@ -284,9 +284,14 @@
       pause() { st.playing = false; markDirty(e); },
       stop() { st.playing = false; st.videoTime = 0; markDirty(e); },
       isPlaying() { return st.playing; },
-      getCurrentTime() { return st.videoTime ?? 0; },
-      setCurrentTime(t) { st.videoTime = Math.max(0, +t || 0); markDirty(e); },
-      get duration() { return st.textureDuration; },
+      // the host reports the real playback position and length through videoProgress()
+      getCurrentTime() { return e.videoPosition ?? st.videoTime ?? 0; },
+      setCurrentTime(t) { st.videoTime = Math.max(0, +t || 0); e.videoPosition = st.videoTime; markDirty(e); },
+      get duration() { return e.videoDuration || st.textureDuration; },
+      get rate() { return st.videoRate; },
+      set rate(v) { const r = +v; st.videoRate = Number.isFinite(r) ? Math.max(0, r) : 1; markDirty(e); },
+      get loop() { return st.videoLoop; },
+      set loop(v) { st.videoLoop = !!v; markDirty(e); },
       addEndedCallback(cb) { (e.ended = e.ended || []).push({ owner: S.current, cb }); },
     });
   }
@@ -589,6 +594,14 @@
     },
     storage() { return JSON.stringify(S.storage); },
     // Ended callbacks run as due-now timers, so they get the same budget and fault handling.
+    videoProgress(name, position, duration, playing) {
+      const e = S.layers.get(name);
+      if (e) {
+        e.videoPosition = position;
+        e.videoDuration = duration;
+        e.state.playing = playing;
+      }
+    },
     videoEnded(name) {
       const e = S.layers.get(name);
       for (const { owner, cb } of (e && e.ended) || []) {

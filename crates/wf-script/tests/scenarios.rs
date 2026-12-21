@@ -467,3 +467,49 @@ export function destroy() { console.log('bye'); }
     assert!(log.borrow().iter().any(|(_, m)| m == "bye"));
     h.update(&frame(0.05, 2.0));
 }
+
+#[test]
+fn video_rate_loop_and_progress_reach_the_host_and_scripts() {
+    let src = r#"
+let video;
+export function init() {
+    video = thisLayer.getVideoTexture();
+    video.loop = false;
+    video.rate = 1.5;
+}
+export function update() {
+    if (engine.runtime > 1) video.rate = -3;
+    return `${video.getCurrentTime().toFixed(2)}/${video.duration} x${video.rate} loop=${video.loop}`;
+}
+"#;
+    let mut h = host();
+    h.register_layer(&layer("Clip"));
+    let id = h.add_script("Clip", "text", src, Value::Text(String::new()), None).unwrap();
+    let ch = h.drain_layer_changes();
+    assert_eq!((ch["Clip"].video_rate, ch["Clip"].video_loop), (1.5, false));
+    h.set_video_progress("Clip", 2.25, 9.5, true);
+    h.update(&frame(0.1, 0.5));
+    assert_eq!(text(&h, id), "2.25/9.5 x1.5 loop=false");
+    assert!(h.drain_layer_changes().is_empty(), "progress reports do not mark the layer changed");
+    h.update(&frame(0.1, 1.5));
+    assert_eq!(h.drain_layer_changes()["Clip"].video_rate, 0.0, "negative rates clamp to a stop");
+}
+
+#[test]
+fn play_after_a_clip_finished_is_reported_as_a_change() {
+    let src = r#"
+export function update() {
+    const v = thisLayer.getVideoTexture();
+    if (!v.isPlaying()) v.play();
+}
+"#;
+    let mut h = host();
+    h.register_layer(&layer("Clip"));
+    h.add_script("Clip", "angles", src, Value::Null, None).unwrap();
+    h.drain_layer_changes();
+    // the host says the clip ended and stopped
+    h.set_video_progress("Clip", 4.0, 4.0, false);
+    h.update(&frame(0.1, 0.1));
+    let ch = h.drain_layer_changes();
+    assert!(ch["Clip"].playing, "the script restarted it");
+}
