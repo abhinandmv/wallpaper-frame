@@ -911,6 +911,81 @@ fn refracting_particles_bend_the_frame_instead_of_painting_their_mask() {
 }
 
 #[test]
+fn refracting_particles_tint_with_the_frame_instead_of_adding_it() {
+    // flat background, one 20-px refracting particle without a normal map in the middle
+    let scene = ortho(
+        40,
+        20,
+        r#"{"id":73,"name":"Back","image":"models/back.json","origin":"20 10 0","size":"40 20"},
+           {"id":74,"name":"Lens","particle":"particles/lens.json","origin":"20 10 0"}"#,
+    );
+    let lens = r#"{"material":"materials/lens.json","maxcount":1,
+        "emitter":[{"name":"sphererandom","rate":0,"instantaneous":1,"distancemax":0}],
+        "initializer":[{"name":"lifetimerandom","min":50,"max":50},{"name":"sizerandom","min":20,"max":20}]}"#;
+    let build = |blending: &str, color: [u8; 4]| {
+        let material = format!(r#"{{"passes":[{{"shader":"genericparticle","blending":"{blending}","combos":{{"REFRACT":1}},"textures":["dim"]}}]}}"#);
+        let mut r = Pkg::new(&scene)
+            .layer("back", "normal", solid(2, 2, [100, 60, 40, 255]))
+            .add("particles/lens.json", lens)
+            .add("materials/lens.json", material)
+            .add("materials/dim.tex", solid(2, 2, color))
+            .load(40, 20, None);
+        r.update(0.05, &FrameInputs::default());
+        at(&r.capture().unwrap(), 20, 10)
+    };
+    // additive: background + half-grey × background, not background doubled
+    let added = build("additive", [128, 128, 128, 255]);
+    assert!(near(added, [150, 90, 60], 6), "additive refraction: {added:?}");
+    // translucent: the particle colour multiplies the frame, staying within the background's range
+    let tinted = build("translucent", [255, 0, 255, 255]);
+    assert!(near(tinted, [100, 0, 40], 4), "tinted refraction: {tinted:?}");
+}
+
+#[test]
+fn refraction_bends_along_the_sprite_by_the_refract_amount() {
+    // red ramps 0..234 left to right; a 20-px particle at the centre bends samples by 0.25 of the screen
+    let mut px = Vec::new();
+    for _ in 0..2 {
+        for x in 0..40u8 {
+            px.extend([x * 6, 0, 0, 255]);
+        }
+    }
+    let scene = ortho(
+        40,
+        20,
+        r#"{"id":75,"name":"Back","image":"models/back.json","origin":"20 10 0","size":"40 20"},
+           {"id":76,"name":"Lens","particle":"particles/lens.json","origin":"20 10 0"}"#,
+    );
+    let build = |angle: f32| {
+        let lens = format!(
+            r#"{{"material":"materials/lens.json","maxcount":1,
+            "emitter":[{{"name":"sphererandom","rate":0,"instantaneous":1,"distancemax":0}}],
+            "initializer":[{{"name":"lifetimerandom","min":50,"max":50}},{{"name":"sizerandom","min":20,"max":20}},
+                           {{"name":"rotationrandom","min":"0 0 {angle}","max":"0 0 {angle}"}}]}}"#
+        );
+        let mut r = Pkg::new(&scene)
+            .layer("back", "normal", tex(40, 2, &px, &[]))
+            .add("particles/lens.json", lens)
+            .add(
+                "materials/lens.json",
+                r#"{"passes":[{"shader":"genericparticle","blending":"translucent","combos":{"REFRACT":1},
+                   "constantshadervalues":{"ui_editor_properties_refract_amount":0.25},"textures":["mask","bend"]}]}"#,
+            )
+            .add("materials/mask.tex", solid(2, 2, [255, 255, 255, 255]))
+            // four-channel layout: bend mask in red, x in alpha (+x), y in green (flat)
+            .add("materials/bend.tex", solid(2, 2, [255, 128, 128, 255]))
+            .load(40, 20, None);
+        r.update(0.05, &FrameInputs::default());
+        at(&r.capture().unwrap(), 20, 10)[0]
+    };
+    // 10 px to the right (x = 30, red 180), and 10 px to the left once the sprite is turned around
+    let straight = build(0.0);
+    assert!((170..=190).contains(&straight), "unrotated bend: {straight}");
+    let turned = build(std::f32::consts::PI);
+    assert!((50..=70).contains(&turned), "rotated bend: {turned}");
+}
+
+#[test]
 fn audio_drives_reactive_particle_emitters() {
     // 40 particles/s of 3-px dots scattered over the scene, scaled from 0 at silence to 1 at full bass
     let scene = ortho(40, 40, r#"{"id":81,"name":"Beat","particle":"particles/beat.json","origin":"20 20 0"}"#);

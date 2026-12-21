@@ -95,7 +95,9 @@ attribute vec4 a_TexCoordC7;
 varying vec2 v_TexCoord;
 varying vec4 v_Color;
 #if REFRACT
+uniform float g_RefractAmount; // {\"material\":\"ui_editor_properties_refract_amount\",\"default\":0.05}
 varying vec3 v_ScreenCoord;
+varying vec4 v_ScreenTangents;
 #endif
 void main() {
     // sprite trails stretch along their travel direction (z = angle, w = length)
@@ -109,6 +111,8 @@ void main() {
     gl_Position = mul(vec4(p, 1.0), g_ViewProjectionMatrix);
 #if REFRACT
     v_ScreenCoord = vec3(gl_Position.x, -gl_Position.y, gl_Position.w);
+    // the sprite's own right/up axes on screen, so the normal map bends along the rotated sprite
+    v_ScreenTangents = vec4(c, -s, s, c) * g_RefractAmount;
 #endif
     float cols = max(g_WfSheet.x, 1.0);
     float rows = max(g_WfSheet.y, 1.0);
@@ -122,13 +126,14 @@ void main() {
 pub const PARTICLE_FS: &str = "
 // [COMBO] {\"combo\":\"REFRACT\",\"default\":0}
 uniform sampler2D g_Texture0;
-// x: two-channel texture (luminance, alpha); y: one-channel texture (alpha only)
-uniform vec2 g_WfTexFormat;
+// x: two-channel texture (luminance, alpha); y: one-channel texture (alpha only);
+// z: the refraction normal map is two-channel (x, y in red, green)
+uniform vec3 g_WfTexFormat;
 #if REFRACT
 uniform sampler2D g_Texture1;
 uniform sampler2D g_Texture2;
-uniform float g_WfRefract;
 varying vec3 v_ScreenCoord;
+varying vec4 v_ScreenTangents;
 #endif
 varying vec2 v_TexCoord;
 varying vec4 v_Color;
@@ -136,14 +141,15 @@ void main() {
     vec4 t = texSample2D(g_Texture0, v_TexCoord);
     t = mix(t, t.rrrg, g_WfTexFormat.x);
     t = mix(t, vec4(1.0, 1.0, 1.0, t.r), g_WfTexFormat.y);
-#if REFRACT
-    // refraction: texture 0 masks, texture 1 is a normal map bending the frame behind (slot 2)
-    float mask = t.a * v_Color.a;
-    vec2 bend = (texSample2D(g_Texture1, v_TexCoord).xy * 2.0 - 1.0) * g_WfRefract * mask;
-    vec2 sc = v_ScreenCoord.xy / v_ScreenCoord.z * 0.5 + 0.5;
-    gl_FragColor = vec4(texSample2D(g_Texture2, sc + bend).rgb, mask);
-#else
     gl_FragColor = t * v_Color;
+#if REFRACT
+    // refraction tints the particle with the frame behind it (slot 2), bent by the normal map (slot 1).
+    // Four-channel normal maps keep x in alpha and the bend mask in red; two-channel ones x, y in red, green.
+    vec4 n = texSample2D(g_Texture1, v_TexCoord);
+    n = mix(n.agbr, n, g_WfTexFormat.z);
+    vec2 bend = (v_ScreenTangents.xy * (n.x * 2.0 - 1.0) + v_ScreenTangents.zw * (n.y * 2.0 - 1.0)) * n.w * v_Color.a;
+    vec2 sc = v_ScreenCoord.xy / v_ScreenCoord.z * 0.5 + 0.5;
+    gl_FragColor.rgb *= texSample2D(g_Texture2, sc + bend).rgb;
 #endif
 }
 ";
