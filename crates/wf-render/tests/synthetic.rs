@@ -1131,3 +1131,23 @@ fn a_layers_own_composite_name_means_its_image_so_far() {
     let img = r.capture().unwrap();
     assert!(near(at(&img, 8, 8), [200, 120, 0], 3), "{:?}", at(&img, 8, 8));
 }
+
+#[test]
+fn scripted_children_of_hidden_parents_stay_hidden() {
+    // a widget subtree is hidden at its root; the child's script moves it and even asks to be
+    // visible, but a hidden parent hides everything below it
+    let script = "export function update(v) { thisLayer.origin = new Vec3(4, 0, 0); thisLayer.visible = true; return v; }";
+    let scene = ortho(32, 16, &format!(
+        r#"{{"id":61,"name":"Holder","image":"models/holder.json","origin":"8 8 0","size":"4 4","visible":false}},
+           {{"id":62,"name":"Clock","image":"models/dot.json","origin":"8 0 0","size":"8 8","parent":61,"angles":{{"value":"0 0 0","script":{}}}}}"#,
+        serde_json::to_string(script).unwrap()
+    ));
+    let mut r = Pkg::new(&scene)
+        .layer("holder", "normal", solid(2, 2, [90, 90, 90, 255]))
+        .layer("dot", "normal", solid(2, 2, [255, 255, 255, 255]))
+        .load(32, 16, None);
+    r.update(0.1, &FrameInputs::default());
+    let img = r.capture().unwrap();
+    let lit = img.pixels.as_chunks::<4>().0.iter().filter(|p| p[0] > 50).count();
+    assert_eq!(lit, 0, "nothing of the hidden subtree draws");
+}

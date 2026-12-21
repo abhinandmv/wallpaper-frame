@@ -3,6 +3,7 @@
 //! `cargo run -p wf-render --example render_scene -- <wallpaper folder|scene.pkg> <out.png> [width height] [seconds] [frames]`
 //! With several frames, `out.png` becomes `out-0.png`, `out-1.png`, ... spaced 1/30 s apart.
 //! Further `key=value` arguments set wallpaper settings (values parse as JSON, else text);
+//! `audio=<0..1>` feeds a constant audio spectrum of that level every frame;
 //!
 
 use std::time::Instant;
@@ -20,8 +21,13 @@ fn main() {
     let (device, _) = wf_render::create_device().expect("Direct3D 11 device");
     let t = Instant::now();
     let mut user = wf_library::Manifest::load(args[0].as_ref()).map(|m| wf_scene::UserValues::from_manifest(&m)).unwrap_or_default();
+    let mut audio = None;
     for kv in args.iter().skip(6) {
         let Some((k, v)) = kv.split_once('=') else { continue };
+        if k == "audio" {
+            audio = v.parse::<f32>().ok().map(|l| [l.clamp(0.0, 1.0); 128]);
+            continue;
+        }
         user.set(k, serde_json::from_str(v).unwrap_or_else(|_| serde_json::Value::String(v.into())));
     }
     let opts = LoadOptions { width: w, height: h, user_values: Some(user), ..Default::default() };
@@ -33,10 +39,16 @@ fn main() {
         }
     };
     eprintln!("loaded in {:.0} ms: {:#?}", t.elapsed().as_secs_f64() * 1000.0, r.report());
-    r.update(seconds, &FrameInputs { cursor: Some([0.5, 0.5]), ..Default::default() });
+    // step in 1/30 s frames so scripts and audio see a normal frame rate
+    let mut left = seconds;
+    while left > 0.0 {
+        let dt = left.min(1.0 / 30.0);
+        r.update(dt, &FrameInputs { cursor: Some([0.5, 0.5]), audio: audio.as_ref(), ..Default::default() });
+        left -= dt;
+    }
     for i in 0..frames.max(1) {
         if i > 0 {
-            r.update(1.0 / 30.0, &FrameInputs::default());
+            r.update(1.0 / 30.0, &FrameInputs { audio: audio.as_ref(), ..Default::default() });
         }
         let t = Instant::now();
         let img = r.capture().expect("render");
