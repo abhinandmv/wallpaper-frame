@@ -1,0 +1,18 @@
+[package]
+name = "wf-update"
+description = "Safe self-updates from GitHub Releases: check, verify (SHA-256 + Ed25519), stage, swap, roll back"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+miniz_oxide = "0.8"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+wf-import = { path = "../wf-import" }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+] }
