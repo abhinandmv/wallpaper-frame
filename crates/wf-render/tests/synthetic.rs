@@ -248,7 +248,7 @@ fn text_redraws_after_its_script_swaps_the_string() {
     let scene = ortho(
         200,
         80,
-        r#"{"id":31,"name":"Ticker","origin":"100 40 0","size":"180 60","pointsize":28,"color":"0.2 1 0.4",
+        r#"{"id":31,"name":"Ticker","origin":"100 40 0","size":"180 60","pointsize":8,"color":"0.2 1 0.4",
             "text":{"value":"--","script":"export function update(v) { return engine.runtime > 0.4 ? 'LIVE 7' : 'HOLD'; }"}}"#,
     );
     let mut r = Pkg::new(&scene).load(200, 80, None);
@@ -263,6 +263,27 @@ fn text_redraws_after_its_script_swaps_the_string() {
     let outside = |i: &Rgba| (0..80).any(|y| i.pixel(3, y)[1] > 60 || i.pixel(196, y)[1] > 60);
     assert!(!outside(&wait) && !outside(&go));
     assert!(compare(&wait, &go).unwrap().mae > 0.5, "text changed");
+}
+
+#[test]
+fn text_point_size_maps_to_canvas_pixels_at_any_target() {
+    // 12 pt at 300 dpi = 50 px em; Arial's "H" is 0.716 em tall → ~35.8 canvas px.
+    // The left-aligned layer's saved size is too small: it grows rightwards from its left edge.
+    let scene = ortho(
+        400,
+        200,
+        r#"{"id":1,"name":"T","origin":"200 100 0","size":"10 10","pointsize":12,"font":"systemfont_arial","text":"HHHH","padding":4,"horizontalalign":"left"}"#,
+    );
+    for k in [1, 2] {
+        let img = Pkg::new(&scene).load(400 * k, 200 * k, None).capture().unwrap();
+        let lit: Vec<(u32, u32)> = (0..img.height).flat_map(|y| (0..img.width).map(move |x| (x, y))).filter(|&(x, y)| img.pixel(x, y)[0] > 128).collect();
+        let rows = lit.iter().map(|p| p.1).max().unwrap() - lit.iter().map(|p| p.1).min().unwrap() + 1;
+        let want = 35.8 * k as f32;
+        assert!((rows as f32 - want).abs() <= 2.0 * k as f32, "target ×{k}: glyphs {rows} px tall, want ~{want}");
+        // left edge = origin − size/2 − padding (195 − 4) plus the H's side bearing
+        let left = lit.iter().map(|p| p.0).min().unwrap() as f32 / k as f32;
+        assert!((191.0..200.0).contains(&left), "target ×{k}: left edge {left}");
+    }
 }
 
 #[test]
