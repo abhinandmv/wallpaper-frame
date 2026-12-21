@@ -1,0 +1,19 @@
+[package]
+name = "wf-cli"
+description = "Command-line tool for inspecting and testing wallpapers: library, assets, scenes, shaders, scripts and headless renders"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wallpaper-frame-cli"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { workspace = true }
+wf-library = { path = "../wf-library" }
+wf-pkg = { path = "../wf-pkg" }
+wf-scene = { path = "../wf-scene" }
+wf-shader = { path = "../wf-shader" }
+wf-render = { path = "../wf-render" }
+wf-script = { path = "../wf-script" }
