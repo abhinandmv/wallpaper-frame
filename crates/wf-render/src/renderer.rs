@@ -344,15 +344,17 @@ fn fill_run(sim: &wf_particles::Simulation, run: &mut ParticleRun, world: &Mat4,
                 _ => None,
             };
             run.instances.extend(inst.iter().map(|p| {
+                let size = p.size * scale;
                 let stretch = trail.map_or([0.0; 2], |(len, lo, hi)| {
+                    // the trail is the sprite size times the local speed x length, clamped
+                    let speed = crate::math::dot(p.velocity, p.velocity).sqrt();
                     let v = xform(world, p.velocity, 0.0);
-                    let speed = crate::math::dot(v, v).sqrt();
-                    let l = (speed * len).clamp(lo.min(hi), hi.max(lo)) * scale;
-                    if speed > 1e-6 { [v[1].atan2(v[0]), l.max(p.size * scale)] } else { [0.0; 2] }
+                    let l = (speed * len).clamp(lo.min(hi), hi.max(lo)) * size;
+                    if speed > 1e-6 { [v[1].atan2(v[0]), l.max(size)] } else { [0.0; 2] }
                 });
                 ParticleInstance {
                     position: xform(world, p.position, 1.0),
-                    size: p.size * scale,
+                    size,
                     rotation: p.rotation[2],
                     frame: p.frame,
                     stretch,
@@ -2052,19 +2054,10 @@ impl SceneRenderer {
             }
             let img = self.text.as_ref().expect("created with the drawable").render(&want)?;
             let tex = GpuTexture::from_rgba(&self.device, img.width, img.height, &img.pixels)?;
-            // text outgrowing its saved box grows away from its aligned edge
+            // the aligned edge of the text area (inside the padding) sits on the layer origin:
+            // left-aligned text starts there, right-aligned ends there, top-aligned hangs below it
             let [w, h] = [img.width as f32, img.height as f32];
-            let [gx, gy] = want.box_size.map_or([0.0; 2], |b| [w - b[0] - 2.0 * want.padding[0].max(0.0), h - b[1] - 2.0 * want.padding[1].max(0.0)].map(|g| g.max(0.0)));
-            let ox = match want.h_align.as_str() {
-                "left" => gx / 2.0,
-                "right" => -gx / 2.0,
-                _ => 0.0,
-            } / w;
-            let oy = match want.v_align.as_str() {
-                "top" => -gy / 2.0,
-                "bottom" => gy / 2.0,
-                _ => 0.0,
-            } / h;
+            let [ox, oy] = text_anchor_offset(&want.h_align, &want.v_align, [w, h], want.padding);
             let quad = Mesh::quad(&self.device, ox - 0.5, oy - 0.5, ox + 0.5, oy + 0.5, [1.0, 1.0])?;
             let d = &mut self.drawables[di];
             d.size = [w / k, h / k];
@@ -2107,6 +2100,13 @@ impl SceneRenderer {
                 continue;
             }
             let Some(sim) = p.sim.as_mut() else { continue };
+            let m = world.0;
+            let (world, scale) = if sim.place_in_scene(std::array::from_fn(|r| [m[0][r], m[1][r], m[2][r]])) {
+                // scene-space particles: the object only places the emitter
+                (Mat4::translate([m[3][0], m[3][1], m[3][2]]), 1.0)
+            } else {
+                (world, scale)
+            };
             sim.set_cursor(Some(xform(&world.inverse(), cursor, 1.0)));
             if self.audio_fed {
                 sim.set_audio(&self.audio[..64], &self.audio[64..]);
@@ -2551,6 +2551,23 @@ fn alignment_offset(alignment: Option<&str>) -> [f32; 2] {
     [x, y]
 }
 
+/// Where a text image's centre sits relative to the layer origin, in image sizes (y up):
+/// the aligned edge of the text area, just inside the `padding`, lands on the origin.
+fn text_anchor_offset(h_align: &str, v_align: &str, size: [f32; 2], padding: [f32; 2]) -> [f32; 2] {
+    let inset = |i: usize| 0.5 - (padding[i].max(0.0) / size[i].max(1e-3)).min(0.5);
+    let x = match h_align {
+        "left" => inset(0),
+        "right" => -inset(0),
+        _ => 0.0,
+    };
+    let y = match v_align {
+        "top" => -inset(1),
+        "bottom" => inset(1),
+        _ => 0.0,
+    };
+    [x, y]
+}
+
 fn mdl_mesh(device: &ID3D11Device, m: &wf_pkg::mdl::Mesh) -> Result<Mesh, RenderError> {
     let verts = mdl_vertices(m);
     if verts.is_empty() || m.indices.is_empty() {
@@ -2587,7 +2604,15 @@ fn mdl_vertices(m: &wf_pkg::mdl::Mesh) -> Vec<Vertex> {
 
 #[cfg(test)]
 mod tests {
-    use super::alignment_offset;
+    use super::{alignment_offset, text_anchor_offset};
+
+    #[test]
+    fn text_aligned_edge_sits_on_the_origin_inside_the_padding() {
+        // 200×100 image with 20 px padding: left text starts 20 px in, so its centre is 80 px right
+        assert_eq!(text_anchor_offset("left", "center", [200.0, 100.0], [20.0, 20.0]), [0.4, 0.0]);
+        assert_eq!(text_anchor_offset("right", "top", [200.0, 100.0], [20.0, 20.0]), [-0.4, -0.3]);
+        assert_eq!(text_anchor_offset("center", "bottom", [200.0, 100.0], [0.0, 0.0]), [0.0, 0.5]);
+    }
 
     #[test]
     fn alignment_moves_the_image_centre_away_from_its_origin() {

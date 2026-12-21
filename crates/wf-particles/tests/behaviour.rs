@@ -315,6 +315,8 @@ fn emitter_sign_speed_and_directions() {
         let speed = (i.velocity[0].powi(2) + i.velocity[1].powi(2)).sqrt();
         assert!((speed - 50.0).abs() < 1e-2 || i.position == [0.0; 3]);
     }
+    // a zero sign leaves that axis free in both directions
+    assert!(s.instances().iter().any(|i| i.position[0] < 0.0) && s.instances().iter().any(|i| i.position[0] > 0.0));
 }
 
 #[test]
@@ -613,10 +615,10 @@ fn audio_emitter(extra: &str) -> Simulation {
 
 #[test]
 fn audio_reactive_emitters_follow_the_spectrum() {
-    // never fed audio: the authored rate
+    // never fed audio: silence, the lower bound
     let mut plain = audio_emitter("");
     run(&mut plain, 1.0);
-    assert!((19..=21).contains(&plain.live()), "{}", plain.live());
+    assert!((1..=3).contains(&plain.live()), "{}", plain.live());
 
     let quiet = [0.0f32; 64];
     let mut loud = [0.0f32; 64];
@@ -660,7 +662,7 @@ fn audio_scales_turbulent_speed_and_vortex_strength() {
         let v = s.instances()[0].velocity;
         (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
     };
-    assert!((speed(None) - 100.0).abs() < 0.5, "authored without audio");
+    assert!((speed(None) - 50.0).abs() < 0.5, "silence without audio");
     assert!((speed(Some(0.0)) - 50.0).abs() < 0.5, "{}", speed(Some(0.0)));
     assert!((speed(Some(1.0)) - 100.0).abs() < 0.5);
 
@@ -690,4 +692,26 @@ fn sphere_without_directions_spawns_a_flat_ring() {
         let r = (i.position[0].powi(2) + i.position[1].powi(2)).sqrt();
         assert!(i.position[2].abs() < 1e-3 && (r - 80.0).abs() < 1e-2, "off the ring: {:?}", i.position);
     }
+}
+
+#[test]
+fn scene_space_systems_take_the_object_transform_at_emission_only() {
+    let json = |flags: i32| {
+        format!(
+            r#"{{ "maxcount": 64, "flags": {flags},
+                "emitter": [{{ "name": "sphererandom", "rate": 0, "instantaneous": 64, "distancemin": 10, "distancemax": 10 }}],
+                "initializer": [{{ "name": "lifetimerandom", "min": 5, "max": 5 }}] }}"#
+        )
+    };
+    let stretch = [[4.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut local = sim(&json(0));
+    assert!(!local.place_in_scene(stretch), "object space: the caller draws with the object transform");
+    local.step(DT);
+    assert!(local.instances().iter().all(|i| i.position[0].abs() <= 10.01));
+    let mut scene = sim(&json(1));
+    assert!(scene.place_in_scene(stretch));
+    scene.step(DT);
+    // the emitter ring is stretched into an ellipse of radii 40 x 20
+    assert!(scene.instances().iter().any(|i| i.position[0].abs() > 30.0));
+    assert!(scene.instances().iter().all(|i| i.position[0].abs() <= 40.01 && i.position[1].abs() <= 20.01));
 }

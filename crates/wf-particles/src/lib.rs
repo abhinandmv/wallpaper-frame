@@ -177,6 +177,8 @@ pub struct Simulation {
     driven: bool,
     anchor: [f32; 3],
     xform: Option<[[f32; 3]; 3]>,
+    /// System flag 1: particles live in scene space, the object only places the emitter.
+    world_space: bool,
     unknown: Vec<String>,
 }
 
@@ -722,6 +724,7 @@ impl Simulation {
             driven: false,
             anchor: [0.0; 3],
             xform: None,
+            world_space: sys.flags & 1 != 0,
             unknown,
         }
     }
@@ -752,10 +755,10 @@ impl Simulation {
         self.write_output();
     }
 
-    /// Recomputes audio gains from the latest spectrum (no-op until audio is set).
+    /// Recomputes audio gains from the latest spectrum; silence until audio is set, as with no sound playing.
     fn update_gains(&mut self) {
-        let Some(a) = self.audio.as_deref() else { return };
-        let (l, r) = (&a.0, &a.1);
+        const SILENCE: [f32; AUDIO_BANDS] = [0.0; AUDIO_BANDS];
+        let (l, r) = self.audio.as_deref().map_or((&SILENCE, &SILENCE), |a| (&a.0, &a.1));
         let gain = |x: &Option<AudioResponse>| x.map_or(1.0, |x| x.gain(l, r));
         for e in &mut self.emitters {
             e.gain = gain(&e.audio);
@@ -1092,6 +1095,17 @@ impl Simulation {
         &self.unknown
     }
 
+    /// For a scene-space system (flag 1), takes the object's linear transform (rows of the
+    /// matrix mapping particle space to the scene) to apply to emission only, and returns true:
+    /// the caller then draws it without the object's rotation and scale, so sizes, speeds and
+    /// operator distances stay in scene units. Returns false for an object-space system.
+    pub fn place_in_scene(&mut self, linear: [[f32; 3]; 3]) -> bool {
+        if self.world_space {
+            self.xform = Some(linear);
+        }
+        self.world_space
+    }
+
     /// Cursor in particle space; control points flagged to follow it track it.
     pub fn set_cursor(&mut self, cursor: Option<[f32; 3]>) {
         self.cursor = cursor;
@@ -1111,7 +1125,7 @@ impl Simulation {
 
     /// Feeds the audio spectrum (any number of bins per channel, 0..1, low frequencies first).
     /// Modules with `audioprocessing*` keys follow it from the next step; until the first call
-    /// they behave as authored. Child systems get the same spectrum.
+    /// they hear silence. Child systems get the same spectrum.
     pub fn set_audio(&mut self, left: &[f32], right: &[f32]) {
         fn bands(src: &[f32]) -> [f32; AUDIO_BANDS] {
             std::array::from_fn(|i| {

@@ -280,9 +280,9 @@ fn text_point_size_maps_to_canvas_pixels_at_any_target() {
         let rows = lit.iter().map(|p| p.1).max().unwrap() - lit.iter().map(|p| p.1).min().unwrap() + 1;
         let want = 35.8 * k as f32;
         assert!((rows as f32 - want).abs() <= 2.0 * k as f32, "target ×{k}: glyphs {rows} px tall, want ~{want}");
-        // left edge = origin − size/2 − padding (195 − 4) plus the H's side bearing
+        // left-aligned text starts at the origin, plus the H's side bearing
         let left = lit.iter().map(|p| p.0).min().unwrap() as f32 / k as f32;
-        assert!((191.0..200.0).contains(&left), "target ×{k}: left edge {left}");
+        assert!((200.0..206.0).contains(&left), "target ×{k}: left edge {left}");
         // rasterised at the target density: glyph edges stay about a pixel wide, not smeared
         let mid = img.pixels.as_chunks::<4>().0.iter().filter(|p| (40..216).contains(&p[0])).count() as f32;
         let full = img.pixels.as_chunks::<4>().0.iter().filter(|p| p[0] >= 216).count() as f32;
@@ -695,12 +695,12 @@ fn built_in_particle_simulation_moves_particles_over_time() {
 
 #[test]
 fn sprite_trails_stretch_along_travel() {
-    let mut r = particle_scene(r#"{"name":"spritetrail","length":0.5,"maxlength":100}"#);
+    let mut r = particle_scene(r#"{"name":"spritetrail","length":0.0625,"maxlength":100}"#);
     for _ in 0..10 {
         r.update(0.1, &FrameInputs::default());
     }
     let img = r.capture().unwrap();
-    // 20 px long along x, 8 px tall
+    // the trail is the 8 px size times speed (40) x length: 20 px long along x, 8 px tall
     assert!(lit(&img, 48 - 8, 8) && lit(&img, 48 + 8, 8), "{:?} {:?}", at(&img, 40, 8), at(&img, 56, 8));
     assert!(!lit(&img, 48, 8 - 6) && !lit(&img, 48 - 14, 8));
 }

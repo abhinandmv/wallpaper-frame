@@ -137,9 +137,8 @@ pub(crate) fn emitter(e: &Emitter) -> (EmitterRt, Option<String>) {
         directions: e.directions,
         dmin: e.distance_min,
         dmax: e.distance_max,
-        sign: v3(p, "sign", [0.0; 3])
-            .map(f32::signum)
-            .map(|s| if s == 0.0 { 0.0 } else { s }),
+        // f32::signum(0.0) is 1.0, so zero (both directions) must be kept explicitly
+        sign: v3(p, "sign", [0.0; 3]).map(|s| if s == 0.0 { 0.0 } else { s.signum() }),
         speed,
         rate: e.rate.max(0.0),
         burst: f(p, "instantaneous", 0.0).max(0.0) as u32,
