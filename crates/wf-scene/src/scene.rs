@@ -486,7 +486,7 @@ fn general(mut f: Fields) -> General {
         parallax: prop(&mut f, "cameraparallax", json!(false)),
         parallax_amount: prop(&mut f, "cameraparallaxamount", json!(0.5)),
         parallax_delay: f.f32("cameraparallaxdelay").unwrap_or(0.1),
-        parallax_mouse_influence: f.f32("cameraparallaxmouseinfluence").unwrap_or(0.0),
+        parallax_mouse_influence: f.f32("cameraparallaxmouseinfluence").unwrap_or(0.5),
         shake: prop(&mut f, "camerashake", json!(false)),
         shake_amplitude: prop(&mut f, "camerashakeamplitude", json!(0.5)),
         shake_roughness: prop(&mut f, "camerashakeroughness", json!(1.0)),

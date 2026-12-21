@@ -1658,8 +1658,9 @@ impl SceneRenderer {
         }
         let amount = g.parallax_amount.f32(&self.user).unwrap_or(0.5);
         let [cx, cy] = self.cursor_smooth;
-        let k = 0.05 * amount;
-        [(0.5 - cx) * depth[0] * (rect[1] - rect[0]) * k, (cy - 0.5) * depth[1] * (rect[3] - rect[2]) * k, 0.0]
+        // layers lean toward the pointer by a tenth of the view, scaled by amount and mouse influence
+        let k = 0.1 * amount * g.parallax_mouse_influence;
+        [(cx - 0.5) * depth[0] * (rect[1] - rect[0]) * k, (0.5 - cy) * depth[1] * (rect[3] - rect[2]) * k, 0.0]
     }
 
     fn camera(&self, w: u32, h: u32) -> (Mat4, Mat4, [f32; 3]) {
