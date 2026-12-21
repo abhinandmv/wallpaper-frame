@@ -787,7 +787,7 @@ impl SceneRenderer {
                     self.report.lights += 1;
                     Ok(None)
                 }
-                NodeKind::Group => Ok(None),
+                NodeKind::Camera { .. } | NodeKind::Group => Ok(None),
             };
             match built {
                 Ok(Some(mut d)) => {
@@ -1659,10 +1659,23 @@ impl SceneRenderer {
         let g = &self.scene.general;
         if self.perspective() {
             let c = &self.scene.camera;
-            let [e, center, up] = self.camera_override.unwrap_or([c.eye, c.center, c.up]);
+            // A camera object replaces the scene-level camera block: eye at its origin, looking down its -z.
+            let node_cam = self.scene.nodes.iter().enumerate().find_map(|(i, n)| match &n.kind {
+                NodeKind::Camera { fov } => Some((i, fov)),
+                _ => None,
+            });
+            let (default_cam, node_fov) = match node_cam {
+                Some((i, fov)) => {
+                    let m = self.world(i);
+                    let at = |p: [f32; 4]| -> [f32; 3] { let v = m.transform(p); [v[0], v[1], v[2]] };
+                    ([at([0.0, 0.0, 0.0, 1.0]), at([0.0, 0.0, -1.0, 1.0]), at([0.0, 1.0, 0.0, 0.0])], fov.f32(&self.user))
+                }
+                None => ([c.eye, c.center, c.up], None),
+            };
+            let [e, center, up] = self.camera_override.unwrap_or(default_cam);
             let [sx, sy] = self.shake();
             let eye = [e[0] + sx * 100.0, e[1] + sy * 100.0, e[2]];
-            let fov = g.perspective_fov_override.unwrap_or_else(|| g.fov.f32(&self.user).unwrap_or(50.0));
+            let fov = g.perspective_fov_override.or(node_fov).unwrap_or_else(|| g.fov.f32(&self.user).unwrap_or(50.0));
             let view = Mat4::look_at(eye, center, up);
             let proj = Mat4::perspective(fov, w as f32 / h.max(1) as f32, g.near_z.max(1e-4), g.far_z.max(g.near_z + 1.0));
             (view, proj, eye)

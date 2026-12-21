@@ -218,6 +218,9 @@ pub enum NodeKind {
     Light(Box<LightNode>),
     /// A 3D model file (`model` field).
     Model { path: String },
+    /// A camera object; its transform places the view (looking down its −z) and replaces
+    /// the scene-level `camera` block.
+    Camera { fov: Prop },
     /// Only a transform; other nodes hang off it.
     Group,
 }
@@ -422,6 +425,8 @@ fn node(v: Value, index: usize, warnings: &mut Vec<String>) -> Option<Node> {
         NodeKind::Image(Box::new(image(&mut f, model, true)))
     } else if let Some(path) = f.text("model") {
         NodeKind::Model { path }
+    } else if f.text("camera").is_some() {
+        NodeKind::Camera { fov: prop(&mut f, "fov", json!(50.0)) }
     } else {
         NodeKind::Group
     };
@@ -712,6 +717,19 @@ mod tests {
         assert!(l.sprite && l.camera_relative);
         assert_eq!(l.model, "materials/sprites/moonglow.json");
         assert_eq!(s.nodes[0].origin.vec3(&UserValues::default()), Some([0.4, 0.8, -2.0]));
+    }
+
+    #[test]
+    fn camera_object_is_a_camera_node() {
+        let s = Scene::parse(
+            r#"{ "objects": [{ "id": 443, "name": "", "camera": "default", "origin": "0 0 6",
+                 "fov": { "user": "lens", "value": 50.0 }, "path": "scripts/camera_paths_443.json" }] }"#,
+        )
+        .unwrap();
+        let NodeKind::Camera { fov } = &s.nodes[0].kind else { panic!("{:?}", s.nodes[0].kind) };
+        assert_eq!(fov.user_key(), Some("lens"));
+        assert_eq!(fov.f32(&UserValues::default()), Some(50.0));
+        assert_eq!(s.nodes[0].origin.vec3(&UserValues::default()), Some([0.0, 0.0, 6.0]));
     }
 
     #[test]

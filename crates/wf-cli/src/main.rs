@@ -722,6 +722,7 @@ fn scene_info(wallpaper: &str, json: bool) -> Res {
             NodeKind::Sound(_) => "sound",
             NodeKind::Light(_) => "light",
             NodeKind::Model { .. } => "model",
+            NodeKind::Camera { .. } => "camera",
             NodeKind::Group => "group",
         };
         *kinds.entry(k).or_default() += 1;
