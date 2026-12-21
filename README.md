@@ -10,6 +10,27 @@ A lightweight wallpaper engine for Windows 10/11, written in Rust.
   the system audio spectrum about 30 times a second and now-playing info, through the usual
   Wallpaper Engine web API (`wallpaperRegisterAudioListener`, `wallpaperPropertyListener`,
   `wallpaperRegisterMedia*Listener`). Audio capture and now-playing run only while a page plays.
+- **Wallpaper Engine scenes** (a workshop folder whose `project.json` says `"type": "scene"`, or
+  its `scene.json` / `scene.pkg`) are drawn with Direct3D 11 by `wf-render` straight into the
+  monitor's surface. Scenes get the cursor position and desktop clicks, their user properties
+  (changes from the manager apply live), the system audio spectrum when `project.json` says they
+  react to sound, now-playing info for their scripts, and their own sound files, which follow
+  Mute, volume and per-wallpaper sound settings. One scene renderer runs per monitor.
+- **Live2D models** (Cubism 3/4/5: a `.model3.json`, or a folder whose `project.json` says
+  `"type": "live2d"`) render with `wf-live2d`: idle motions, blinking, breathing, physics, the
+  model looking at the mouse, and tap motions when you click the desktop over a hit area. The
+  background colour comes from a `project.json` property whose key mentions "background".
+- **Quality**: tray **Quality ▸** Auto/Low/Medium/High/Ultra and **GPU ▸** Auto/Power saving/High
+  performance (a specific graphics card can be picked on the manager's Performance page, which
+  also shows the card in use and the preset in effect). Auto picks a preset from the GPU, the
+  monitors and battery state; presets set the frame rate of scenes, models and GIFs, the web frame
+  rate, scene render resolution and detail, the largest video decode height and image size.
+  While scenes or models run slow, the preset steps down on its own and climbs back later.
+- **Updates**: once a day (when **Check for updates** is on) and from the manager's **Check now**,
+  GitHub Releases is asked for a newer version. Nothing installs without you clicking **Install**
+  (manager, or the tray item that appears); the download is checked (SHA-256 and signature), and
+  the app restarts into the new version, rolling back if it doesn't start. Until a release signing
+  key is built in, checking says "Updates aren't set up yet."
 - **Program wallpapers** (an `.exe`, or `"type": "application"`): the program runs inside a job
   object (it is closed with us), its window is embedded behind the icons, and pausing suspends it.
   The first time a program is used wallpaper frame asks before running it; approvals are kept in
@@ -36,13 +57,14 @@ A lightweight wallpaper engine for Windows 10/11, written in Rust.
   Recycle Bin). Closing the window shuts down its WebView2 processes.
 - **Import…** (tray): copies a video, picture, page, `.zip` or `.7z` into the library. Archives are
   unpacked safely: paths that try to escape, links, zip bombs and oversized archives are refused.
-- Tray menu (right-click the icon): **Open wallpaper frame…**, **Choose file…** (also `.html`, `project.json`, `.exe`), **Import…**,
-  **Library ▸** (videos, pictures, web pages and programs from your Videos and Pictures folders and installed Wallpaper Engine workshop items), **Next**,
+- Tray menu (right-click the icon): **Open wallpaper frame…**, **Choose file…** (also `.html`, `project.json`, `.model3.json`, `scene.pkg`, `.exe`), **Import…**,
+  **Library ▸** (videos, pictures, web pages, programs, scenes and Live2D models from your Videos and Pictures folders and installed Wallpaper Engine workshop items), **Next**,
   **Pause/Resume**, **Mute**, **Fit ▸**, **Layout ▸**, **Speed ▸** (0.25x–2x), **Web frame rate ▸**,
-  **Pause when an app is fullscreen**, **Start with Windows**, **Exit**.
+  **Quality ▸**, **GPU ▸**, **Pause when an app is fullscreen**, **Start with Windows**, **Exit**.
   In the per-monitor layout a wallpaper picked from the tray goes to the monitor under the mouse.
 - Hotkeys: **Ctrl+Alt+P** pause, **Ctrl+Alt+M** mute, **Ctrl+Alt+N** next (playlist, or next Library item).
 - One copy at a time: starting it again opens the running copy's manager window.
+- Closes cleanly on `taskkill` (without `/F`, also while the manager is open), sign-out and shutdown.
 - Runs at below-normal priority and trims its memory after loading and while paused.
 
 ## Build and run
@@ -61,7 +83,8 @@ Run it without a path to reuse the last wallpaper, or to pick one.
 closed). Besides what the menu sets it holds per-monitor choices (`screens`, keyed by
 `\\.\DISPLAY1`… or `*` for all monitors), `playlists`, `app_rules` and per-wallpaper
 `sound_tweaks`, plus what the manager sets: `library_folders`, `favourites`, `pause_maximized` and
-`property_values` (per-wallpaper user settings). Unknown or out-of-range values fall back to defaults.
+`property_values` (per-wallpaper user settings), `quality_mode` (`auto` or `fixed`, which uses
+`quality`) and `gpu_policy` (`auto`, `power_saving`, `high_performance` or `{ "adapter": <LUID> }`). Unknown or out-of-range values fall back to defaults.
 
 ## Code layout
 
@@ -69,12 +92,15 @@ closed). Besides what the menu sets it holds per-monitor choices (`screens`, key
   `app/hub.rs` (manager window, background searches, downloads, imports, Workshop watcher),
   `manage.rs` (what each manager request does, pure),
   `plan.rs` (which monitor shows what, pure), `playlist.rs`, `source.rs` (video and image
-  sources), `live.rs` (web and program wallpapers, program approvals, now-playing events), `gpu.rs` (Direct2D drawing into per-monitor swap chains), `desktop.rs` (embedding
+  sources), `live.rs` (web and program wallpapers, program approvals, now-playing events), `gfx.rs` (scenes and Live2D models, one renderer per monitor),
+  `quality.rs` (settings → presets, what the knobs mean for each source), `gpu.rs` (graphics
+  device on the chosen adapter, Direct2D / Direct3D drawing into per-monitor swap chains), `desktop.rs` (embedding
   behind the icons), `tray.rs`, `library.rs`, `system.rs`.
 - `crates/wf-*` – libraries: settings, fit geometry, image decoding, pause rules, Windows
   integration, wallpaper library, web wallpapers (`wf-web`), program wallpapers (`wf-appwall`),
   audio capture and sound (`wf-audio`), now playing (`wf-media`), the manager window
-  (`wf-manager`), Workshop and online sources (`wf-workshop`), safe imports (`wf-import`).
+  (`wf-manager`), Workshop and online sources (`wf-workshop`), safe imports (`wf-import`), scenes (`wf-render`, `wf-scene` and friends), Live2D (`wf-live2d`),
+  quality presets and GPU choice (`wf-quality`), updates (`wf-update`).
 
 ## License
 

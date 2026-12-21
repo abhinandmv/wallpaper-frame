@@ -14,11 +14,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HMENU, IDI_APPLICATION, LoadIconW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
     PBT_POWERSETTINGCHANGE, PostMessageW, RegisterClassW, RegisterWindowMessageW,
     SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP,
-    WM_CLOSE, WM_DISPLAYCHANGE, WM_LBUTTONDBLCLK, WM_NULL, WM_POWERBROADCAST, WM_RBUTTONUP,
+    WM_CLOSE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_QUERYENDSESSION, WM_LBUTTONDBLCLK, WM_NULL, WM_POWERBROADCAST, WM_RBUTTONUP,
     WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::{HSTRING, PCWSTR, w};
-use wf_settings::{FitMode, MonitorLayout};
+use wf_settings::{FitMode, GpuPolicy, MonitorLayout, Quality};
 use wf_system::hotkeys::{HotkeyAction, action_for};
 
 use crate::library::Entry;
@@ -170,8 +170,15 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             return LRESULT(1);
         }
         WM_DISPLAYCHANGE => push(Cmd::Reattach),
-        // Sent by `taskkill` without /F and by scripts: exit cleanly so the desktop repaints.
+        // Sent by scripts (`taskkill` posts it, which the app loop catches): exit cleanly so
+        // the desktop repaints.
         WM_CLOSE => {
+            push(Cmd::Exit);
+            return LRESULT(0);
+        }
+        WM_QUERYENDSESSION => return LRESULT(1),
+        // Sign-out, shutdown or an installer's restart manager: leave while we still can.
+        WM_ENDSESSION if wparam.0 != 0 => {
             push(Cmd::Exit);
             return LRESULT(0);
         }
@@ -199,6 +206,11 @@ pub struct MenuState<'a> {
     pub fps_cap: u32,
     pub pause_fullscreen: bool,
     pub start_with_windows: bool,
+    /// `None` = Auto.
+    pub quality: Option<Quality>,
+    pub gpu: GpuPolicy,
+    /// Version of an update ready to install.
+    pub update: Option<String>,
     /// `None` while the scan is still running.
     pub library: Option<&'a [Entry]>,
 }
@@ -220,6 +232,10 @@ pub enum Pick {
     Fps(u32),
     PauseFullscreen,
     StartWithWindows,
+    /// `None` = Auto.
+    Quality(Option<Quality>),
+    Gpu(GpuPolicy),
+    InstallUpdate,
     Exit,
 }
 
@@ -239,6 +255,17 @@ const ID_FIT: usize = 100;
 const ID_LAYOUT: usize = 110;
 const ID_SPEED: usize = 120;
 const ID_FPS: usize = 130;
+const QUALITIES: [(Option<Quality>, &str); 5] = [
+    (None, "Auto"),
+    (Some(Quality::Low), "Low"),
+    (Some(Quality::Medium), "Medium"),
+    (Some(Quality::High), "High"),
+    (Some(Quality::Ultra), "Ultra"),
+];
+const GPUS: [(GpuPolicy, &str); 3] =
+    [(GpuPolicy::Auto, "Auto"), (GpuPolicy::PowerSaving, "Power saving"), (GpuPolicy::HighPerformance, "High performance")];
+const ID_QUALITY: usize = 140;
+const ID_GPU: usize = 150;
 const ID_LIBRARY: usize = 1000;
 
 /// Menu id for `pick`; the inverse of [`pick_for`].
@@ -253,6 +280,9 @@ fn id_for(pick: Pick) -> usize {
         Pick::Exit => 7,
         Pick::Manager => 8,
         Pick::Import => 9,
+        Pick::InstallUpdate => 10,
+        Pick::Quality(q) => ID_QUALITY + QUALITIES.iter().position(|(v, _)| *v == q).unwrap_or(0),
+        Pick::Gpu(g) => ID_GPU + GPUS.iter().position(|(v, _)| *v == g).unwrap_or(0),
         Pick::Library(i) => ID_LIBRARY + i,
         Pick::Fit(f) => ID_FIT + FITS.iter().position(|(m, _)| *m == f).unwrap_or(0),
         Pick::Layout(l) => ID_LAYOUT + LAYOUTS.iter().position(|(m, _)| *m == l).unwrap_or(0),
@@ -272,7 +302,10 @@ pub fn pick_for(id: usize) -> Option<Pick> {
         7 => Pick::Exit,
         8 => Pick::Manager,
         9 => Pick::Import,
+        10 => Pick::InstallUpdate,
         _ if id >= ID_LIBRARY => Pick::Library(id - ID_LIBRARY),
+        _ if (ID_QUALITY..ID_QUALITY + QUALITIES.len()).contains(&id) => Pick::Quality(QUALITIES[id - ID_QUALITY].0),
+        _ if (ID_GPU..ID_GPU + GPUS.len()).contains(&id) => Pick::Gpu(GPUS[id - ID_GPU].0),
         _ if (ID_FPS..ID_FPS + FPS_CAPS.len()).contains(&id) => Pick::Fps(FPS_CAPS[id - ID_FPS].0),
         _ if (ID_SPEED..ID_SPEED + SPEEDS.len()).contains(&id) => Pick::Speed(SPEEDS[id - ID_SPEED]),
         _ if (ID_LAYOUT..ID_LAYOUT + LAYOUTS.len()).contains(&id) => Pick::Layout(LAYOUTS[id - ID_LAYOUT].0),
@@ -301,6 +334,9 @@ pub fn show_menu(hwnd: HWND, s: &MenuState) -> Option<Pick> {
         };
 
         add(menu, false, Pick::Manager, "Open wallpaper frame…");
+        if let Some(v) = &s.update {
+            add(menu, false, Pick::InstallUpdate, &format!("Install update ({v})…"));
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         add(menu, false, Pick::Choose, "Choose file…");
         add(menu, false, Pick::Import, "Import…");
@@ -343,6 +379,16 @@ pub fn show_menu(hwnd: HWND, s: &MenuState) -> Option<Pick> {
                 add(fps, v == s.fps_cap, Pick::Fps(v), label);
             }
         }
+        if let Some(q) = sub("Quality") {
+            for (v, label) in QUALITIES {
+                add(q, v == s.quality, Pick::Quality(v), label);
+            }
+        }
+        if let Some(g) = sub("GPU") {
+            for (v, label) in GPUS {
+                add(g, v == s.gpu, Pick::Gpu(v), label);
+            }
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         add(menu, s.pause_fullscreen, Pick::PauseFullscreen, "Pause when an app is fullscreen");
         add(menu, s.start_with_windows, Pick::StartWithWindows, "Start with Windows");
@@ -375,6 +421,7 @@ mod tests {
             Pick::PauseFullscreen,
             Pick::StartWithWindows,
             Pick::Exit,
+            Pick::InstallUpdate,
             Pick::Library(0),
             Pick::Library(29),
         ];
@@ -382,6 +429,8 @@ mod tests {
         picks.extend(LAYOUTS.map(|(l, _)| Pick::Layout(l)));
         picks.extend(SPEEDS.map(Pick::Speed));
         picks.extend(FPS_CAPS.map(|(f, _)| Pick::Fps(f)));
+        picks.extend(QUALITIES.map(|(q, _)| Pick::Quality(q)));
+        picks.extend(GPUS.map(|(g, _)| Pick::Gpu(g)));
         let mut ids = std::collections::HashSet::new();
         for p in picks {
             assert!(ids.insert(id_for(p)), "duplicate id for {p:?}");

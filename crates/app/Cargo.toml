@@ -13,11 +13,16 @@ wf-fit = { path = "../wf-fit" }
 wf-images = { path = "../wf-images" }
 wf-import = { path = "../wf-import" }
 wf-library = { path = "../wf-library" }
+wf-live2d = { path = "../wf-live2d" }
 wf-manager = { path = "../wf-manager" }
 wf-media = { path = "../wf-media" }
 wf-pause = { path = "../wf-pause" }
+wf-quality = { path = "../wf-quality" }
+wf-render = { path = "../wf-render" }
+wf-scene = { path = "../wf-scene" }
 wf-settings = { path = "../wf-settings" }
 wf-system = { path = "../wf-system" }
+wf-update = { path = "../wf-update" }
 wf-web = { path = "../wf-web" }
 wf-workshop = { path = "../wf-workshop" }
 windows-core = "0.62"
@@ -41,6 +46,7 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",

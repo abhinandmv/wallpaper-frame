@@ -39,6 +39,17 @@ enum Done {
     Downloaded { key: String, result: Result<PathBuf, String> },
     Imported(Result<wf_import::ImportReport, String>),
     Subscriptions(wf_workshop::Changes),
+    UpdateChecked { manual: bool, result: Result<Option<wf_update::ReleaseInfo>, String> },
+    UpdateDownloaded(Result<wf_update::Staged, String>),
+}
+
+/// Key of the update download in progress events.
+const UPDATE_KEY: &str = "update";
+/// How often to look for a new version (when the user allows it and updates are set up).
+const UPDATE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn updater() -> wf_update::Updater {
+    wf_update::Updater::new(wf_update::UpdateConfig::default())
 }
 
 pub(super) struct Hub {
@@ -57,6 +68,11 @@ pub(super) struct Hub {
     _watch: WatchHandle,
     /// The user asked for this scan: tell them when it ends.
     announce_scan: bool,
+    /// A newer release found by the last check, and the verified download once installed.
+    update: Option<wf_update::ReleaseInfo>,
+    staged: Option<wf_update::Staged>,
+    next_update_check: Instant,
+    update_busy: bool,
 }
 
 impl Hub {
@@ -79,6 +95,11 @@ impl Hub {
             pictures: HashMap::new(),
             _watch: watch,
             announce_scan: false,
+            update: None,
+            staged: None,
+            // Not right at start: let the wallpaper come up first.
+            next_update_check: Instant::now() + Duration::from_secs(60),
+            update_busy: false,
         }
     }
 
@@ -124,13 +145,8 @@ impl ManagerBackend for Bridge {
     }
 
     fn apply(&mut self, request: Request) -> Response {
-        match request {
-            Request::CheckUpdates => Response::error("Checking for updates isn't available yet."),
-            other => {
-                self.inbox.borrow_mut().push(other);
-                Response::Ok
-            }
-        }
+        self.inbox.borrow_mut().push(request);
+        Response::Ok
     }
 }
 
@@ -179,6 +195,14 @@ impl App {
             paused: self.user_paused,
             pause_maximized: s.pause_maximized,
             scanning: self.library_scan.is_some(),
+            adapters: self
+                .adapters
+                .iter()
+                .map(|a| wf_manager::ipc::AdapterView { name: a.name.clone(), luid: a.luid, integrated: a.integrated })
+                .collect(),
+            gpu_in_use: self.gpu.adapter_name(),
+            quality_now: crate::quality::label(self.quality_now).into(),
+            update: self.update_version(),
             hotkeys: HotkeyAction::ALL
                 .iter()
                 .map(|&a| HotkeyInfo { action: hotkey_label(a).into(), keys: a.combo() })
@@ -239,6 +263,51 @@ impl App {
         while let Ok(done) = self.hub.rx.try_recv() {
             self.finished(done);
         }
+        // Daily check; pointless (and silent) while this copy can't verify updates.
+        if self.settings.check_updates && manage::updates_configured() && now >= self.hub.next_update_check {
+            self.check_updates(false);
+        }
+    }
+
+    pub fn update_version(&self) -> Option<String> {
+        self.hub.update.as_ref().map(|r| r.version.to_string())
+    }
+
+    /// Asks GitHub for a newer release on a worker thread. Never downloads.
+    fn check_updates(&mut self, manual: bool) {
+        self.hub.next_update_check = Instant::now() + UPDATE_EVERY;
+        if self.hub.update_busy {
+            return;
+        }
+        self.hub.update_busy = true;
+        self.hub.spawn("update check", move |_| Done::UpdateChecked { manual, result: updater().check().map_err(|e| e.to_string()) });
+    }
+
+    /// Downloads and verifies the announced update; the app then exits to install it.
+    pub fn install_update(&mut self) {
+        let Some(release) = self.hub.update.clone() else { return };
+        if self.hub.update_busy {
+            return;
+        }
+        self.hub.update_busy = true;
+        let wake = self.hub.wake;
+        self.hub.spawn("update download", move |tx| {
+            let cancel = AtomicBool::new(false);
+            let mut last: Option<Instant> = None;
+            let mut progress = |done: u64, total: Option<u64>| {
+                if last.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) {
+                    last = Some(Instant::now());
+                    let _ = tx.send(Done::Progress { key: UPDATE_KEY.into(), done, total: total.unwrap_or(0) });
+                    wake_up(wake);
+                }
+            };
+            Done::UpdateDownloaded(updater().download(&release, &mut progress, &cancel).map_err(|e| e.to_string()))
+        });
+    }
+
+    /// A verified update waiting for the app to close; main installs it after releasing everything.
+    pub fn take_staged_update(&mut self) -> Option<(wf_update::Updater, wf_update::Staged)> {
+        self.hub.staged.take().map(|s| (updater(), s))
     }
 
     fn request(&mut self, req: Request) -> Result<(), String> {
@@ -274,6 +343,16 @@ impl App {
                 for l in self.lives.iter().flatten().filter(|l| l.path.eq_ignore_ascii_case(&entry)) {
                     l.send_properties(&changes);
                 }
+                for g in self.gfx.iter_mut().flatten().filter(|g| g.path.eq_ignore_ascii_case(&entry)) {
+                    g.set_values(&self.settings.property_values);
+                }
+            }
+            Effect::CheckUpdates => self.check_updates(true),
+            Effect::InstallUpdate => {
+                if self.hub.update.is_none() {
+                    return Err("There's no update to install. Check for updates first.".into());
+                }
+                self.install_update();
             }
             Effect::Settings(old) => self.settings_changed(*old),
             Effect::Paused(p) => {
@@ -345,10 +424,11 @@ impl App {
                 self.notice(NoticeLevel::Error, &format!("Couldn't change start with Windows: {e}"));
             }
         }
-        if old.fps_cap != self.settings.fps_cap {
-            for l in self.lives.iter().flatten() {
-                l.set_fps(self.settings.fps_cap);
-            }
+        let s = &self.settings;
+        if old.gpu_policy != s.gpu_policy {
+            self.switch_gpu();
+        } else if (old.quality_mode, old.quality, old.fps_cap) != (s.quality_mode, s.quality, s.fps_cap) {
+            self.retune();
         }
         self.save();
         self.playlists.sync(&self.settings, &mut self.rng, Instant::now());
@@ -411,6 +491,33 @@ impl App {
                 self.notice(NoticeLevel::Info, &text);
             }
             Done::Imported(Err(e)) => self.notice(NoticeLevel::Error, &format!("Couldn't import: {e}")),
+            Done::UpdateChecked { manual, result } => {
+                self.hub.update_busy = false;
+                let configured = manage::updates_configured();
+                let found = result.as_ref().ok().cloned().flatten();
+                if let Some(rel) = found.filter(|_| configured) {
+                    self.hub.push(Event::UpdateAvailable { version: rel.version.to_string(), notes: rel.notes.clone() });
+                    if !self.hub.open() {
+                        tray::balloon(self.tray, "Update available", &format!("Version {} — right-click the tray icon to install.", rel.version));
+                    }
+                    self.hub.update = Some(rel);
+                    self.publish();
+                } else if let Some((level, text)) = manage::update_notice(configured, &result.map(|r| r.map(|r| r.version.to_string())), manual) {
+                    self.notice(level, &text);
+                }
+            }
+            Done::UpdateDownloaded(result) => {
+                self.hub.update_busy = false;
+                let error = result.as_ref().err().cloned();
+                self.hub.push(Event::DownloadFinished { key: UPDATE_KEY.into(), id: None, error: error.clone() });
+                match result {
+                    Ok(staged) => {
+                        self.hub.staged = Some(staged);
+                        self.exit = true; // main installs it once our windows and lock are gone
+                    }
+                    Err(e) => self.notice(NoticeLevel::Error, &format!("Couldn't download the update: {e}")),
+                }
+            }
             Done::Subscriptions(changes) => {
                 self.rescan();
                 if let Some(text) = manage::subscription_notice(&changes) {

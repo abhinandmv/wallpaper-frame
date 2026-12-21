@@ -187,6 +187,21 @@ pub fn refresh(parent: HWND) {
     }
 }
 
+/// True while the left mouse button is down over the desktop itself (icons, or the bare
+/// wallpaper), not over some window. Read-only polling, no hooks.
+pub fn pressed_on_desktop(pt: POINT) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
+    // SAFETY: read-only input and window queries.
+    unsafe {
+        if GetAsyncKeyState(i32::from(VK_LBUTTON.0)) >= 0 {
+            return false; // high bit clear: not down
+        }
+        let root = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+        matches!(class_of(root).as_str(), "Progman" | "WorkerW")
+    }
+}
+
 /// True when the foreground window sits inside one of `hosts`: an embedded program keeps the
 /// focus it had as a top-level window, and must not count as a fullscreen app.
 pub fn foreground_inside(mut hosts: impl Iterator<Item = HWND>) -> bool {

@@ -12,10 +12,13 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_INTERPOLATION_MODE_LINEAR, D2D1CreateFactory, ID2D1Bitmap1, ID2D1DeviceContext,
     ID2D1Factory1, ID2D1Image,
 };
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use std::cell::Cell;
+
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
-    D3D11CreateDevice, ID3D11Device, ID3D11Multithread,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
+    ID3D11RenderTargetView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
@@ -24,9 +27,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
-    IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
+    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_MATRIX_3X2_F, DXGI_PRESENT, DXGI_SCALING_STRETCH,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    IDXGIAdapter, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, IDXGISwapChain2,
 };
 use windows::Win32::Media::MediaFoundation::{MF_VERSION, MFSTARTUP_FULL, MFShutdown, MFStartup};
 use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
@@ -37,6 +40,8 @@ const BLACK: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
 
 pub struct Gpu {
     pub device: ID3D11Device,
+    /// The adapter the device runs on; `None` for WARP (no usable hardware GPU).
+    pub adapter: Option<wf_quality::AdapterInfo>,
     factory: IDXGIFactory2,
     dcomp: IDCompositionDevice,
     d2d: ID2D1DeviceContext,
@@ -45,6 +50,10 @@ pub struct Gpu {
 /// One monitor's window and swap chain.
 pub struct Surface {
     pub hwnd: HWND,
+    /// Monitor size in pixels.
+    pub size: (u32, u32),
+    /// Back buffer size: smaller than `size` while a scene renders below full resolution.
+    buffer: Cell<(u32, u32)>,
     swap: IDXGISwapChain1,
     _target: IDCompositionTarget,
     _visual: IDCompositionVisual,
@@ -73,25 +82,31 @@ pub fn bitmap_props(options: D2D1_BITMAP_OPTIONS, premultiplied: bool) -> D2D1_B
     }
 }
 
+/// A D3D11 device on `adapter` (or WARP when `None`).
+fn create_device(adapter: Option<&IDXGIAdapter>, flags: D3D11_CREATE_DEVICE_FLAG) -> Result<ID3D11Device> {
+    let kind: D3D_DRIVER_TYPE = if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_WARP };
+    let mut device = None;
+    // SAFETY: the out-pointer is a local that outlives the call.
+    unsafe {
+        D3D11CreateDevice(adapter, kind, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, None)?;
+    }
+    device.ok_or_else(|| Error::from(E_FAIL))
+}
+
 impl Gpu {
-    pub fn new() -> Result<Self> {
-        // SAFETY: standard Media Foundation / D3D11 / DirectComposition / Direct2D setup; every
+    /// Sets up drawing on the adapter `policy` picks, falling back to WARP.
+    pub fn new(policy: wf_quality::GpuPolicy) -> Result<Self> {
+        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+        let picked = wf_quality::pick_adapter(policy, wf_quality::power().on_battery).ok();
+        let (device, adapter) = match picked.and_then(|p| Some((create_device(Some(&p.adapter.cast().ok()?), flags).ok()?, p.info))) {
+            Some((d, info)) => (d, Some(info)),
+            // WARP may refuse video support; pictures and scenes still work without it.
+            None => (create_device(None, flags).or_else(|_| create_device(None, D3D11_CREATE_DEVICE_BGRA_SUPPORT))?, None),
+        };
+        // SAFETY: standard Media Foundation / DirectComposition / Direct2D setup; every
         // out-pointer is a local that outlives its call.
         unsafe {
             MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
-            let mut device = None;
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                None,
-            )?;
-            let device: ID3D11Device = device.ok_or_else(|| Error::from(E_FAIL))?;
             // Media engines decode on their own threads with this device.
             let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
             let dxgi: IDXGIDevice = device.cast()?;
@@ -100,7 +115,7 @@ impl Gpu {
             // Multithreaded so Direct2D takes the device lock the media engines also use.
             let d2d_factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None)?;
             let d2d = d2d_factory.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
-            Ok(Self { device, factory, dcomp, d2d })
+            Ok(Self { device, adapter, factory, dcomp, d2d })
         }
     }
 
@@ -130,12 +145,56 @@ impl Gpu {
             visual.SetContent(&swap)?;
             target.SetRoot(&visual)?;
             self.dcomp.Commit()?;
-            Ok(Surface { hwnd, swap, _target: target, _visual: visual })
+            Ok(Surface { hwnd, size: (desc.Width, desc.Height), buffer: Cell::new((desc.Width, desc.Height)), swap, _target: target, _visual: visual })
+        }
+    }
+
+    /// Name of the adapter drawing, for the manager.
+    pub fn adapter_name(&self) -> String {
+        self.adapter.as_ref().map_or_else(|| "Microsoft Basic Render Driver (software)".into(), |a| a.name.clone())
+    }
+
+    /// Makes the back buffer `scale` times the monitor size; composition stretches it back.
+    fn fit_buffer(&self, surface: &Surface, scale: f32) -> Result<()> {
+        let (w, h) = surface.size;
+        let want = (((w as f32 * scale).round() as u32).clamp(1, w), ((h as f32 * scale).round() as u32).clamp(1, h));
+        if want == surface.buffer.get() {
+            return Ok(());
+        }
+        // SAFETY: no view of the old buffers outlives a draw call, so they can be resized.
+        unsafe {
+            surface.swap.ResizeBuffers(2, want.0, want.1, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0))?;
+            let m = DXGI_MATRIX_3X2_F { _11: w as f32 / want.0 as f32, _22: h as f32 / want.1 as f32, ..Default::default() };
+            surface.swap.cast::<IDXGISwapChain2>()?.SetMatrixTransform(&m)?;
+        }
+        surface.buffer.set(want);
+        Ok(())
+    }
+
+    /// Direct3D drawing into `surface` at `scale` of its size: `paint(context, target, w, h)`, then present.
+    pub fn draw_3d(
+        &self,
+        surface: &Surface,
+        scale: f32,
+        paint: impl FnOnce(&ID3D11DeviceContext, &ID3D11RenderTargetView, u32, u32) -> Result<()>,
+    ) -> Result<()> {
+        self.fit_buffer(surface, scale)?;
+        let (w, h) = surface.buffer.get();
+        // SAFETY: a render target view of our own swap chain's back buffer, released before presenting.
+        unsafe {
+            let back: ID3D11Texture2D = surface.swap.GetBuffer(0)?;
+            let mut rtv = None;
+            self.device.CreateRenderTargetView(&back, None, Some(&mut rtv))?;
+            let rtv = rtv.ok_or_else(|| Error::from(E_FAIL))?;
+            paint(&self.device.GetImmediateContext()?, &rtv, w, h)?;
+            drop(rtv);
+            surface.swap.Present(0, DXGI_PRESENT(0)).ok()
         }
     }
 
     /// Clears `surface` to black, draws `picture` (if any) where its placement says, and presents.
     pub fn draw(&self, surface: &Surface, picture: Option<(&ID2D1Bitmap1, Placement)>) -> Result<()> {
+        self.fit_buffer(surface, 1.0)?;
         // SAFETY: wraps our own swap chain's current back buffer for Direct2D, then presents it.
         unsafe {
             let back: IDXGISurface = surface.swap.GetBuffer(0)?;
@@ -260,7 +319,7 @@ mod tests {
 
     #[test]
     fn contain_draws_the_picture_with_black_bars() {
-        let Ok(gpu) = Gpu::new() else { return eprintln!("no hardware GPU; skipped") };
+        let Ok(gpu) = Gpu::new(wf_quality::GpuPolicy::Auto) else { return eprintln!("no hardware GPU; skipped") };
         let px = paint_square(&gpu, Fit::Contain);
         // A square on a 2:1 target: 32 px wide in the middle, black on both sides.
         assert_eq!(blue_at(&px, 2, 16), 0, "left bar is black");

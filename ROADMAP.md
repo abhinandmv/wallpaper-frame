@@ -31,7 +31,7 @@ Status: [x] done · [~] in progress · [ ] not started
 - [~] Free online sources (Wallhaven, NASA, Wikimedia) with host allow-list (`wf-workshop`; live search checked for all three; download wired but not yet run against a real picture)
 - [~] Steam Workshop browsing and subscription watcher (live browsing checked; subscribe opens Steam; the watcher runs but hasn't yet been seen reacting to a real subscription)
 - [ ] Background worker process supervised in a job object
-- [ ] Updates from GitHub Releases with trusted-host check and signature check
+- [~] Updates from GitHub Releases with trusted-host check and signature check (`wf-update`, wired into the app: start-up finish/rollback, daily and manual checks, Install → download with progress → restart; checked live up to "Updates aren't set up yet", since no release signing key is built in and the repo is private)
 
 ## Milestone 5 — Wallpaper Engine scenes
 - [ ] .pkg archives, .tex textures (DXT1/3/5, LZ4, R8/RG88, embedded PNG/MP4)
@@ -40,9 +40,11 @@ Status: [x] done · [~] in progress · [ ] not started
 - [ ] Shader translation to HLSL
 - [ ] SceneScript (JavaScript) runtime with timeouts and audio/media APIs
 
+- [x] Scenes shown as wallpapers in the app (`wf-render` into each monitor's surface): quality knobs (render scale, fps, detail) and the frame-time governor, audio spectrum for audio-reactive scenes, now-playing for scripts, cursor and desktop clicks, scene sounds with Mute/volume, user properties with live updates, pause rules (checked live with three workshop scenes)
+
 ## Milestone 6 — Live2D
-- [ ] Cubism 3/4/5 models: masks, physics, blink, breathing, idle motions, cursor tracking, hit areas
+- [~] Cubism 3/4/5 models: masks, physics, blink, breathing, idle motions, cursor tracking, hit areas (`wf-live2d`, wired into the app with cursor tracking, desktop clicks, background colour and pause; checked live only with a synthetic model, as there is no real model on the test PC)
 
 ## Milestone 7 — CLI and quality
 - [ ] Command line (run, list, inspect, render-to-PNG, compare images)
-- [ ] Quality presets, iGPU preference, memory trimming
+- [x] Quality presets, iGPU preference, memory trimming (`wf-quality`: Auto/fixed presets from tray and manager, GPU policy or a specific adapter, knobs applied to video decode size, GIF/web/scene frame rates, image sizes and scene resolution; GPU switching checked live on an RTX 5080 + Radeon iGPU machine)

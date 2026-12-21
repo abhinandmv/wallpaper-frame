@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 use wf_library::{Item, Kind, Manifest, Setting};
 use wf_manager::Request;
-use wf_manager::ipc::{RemoteItem, RemotePage, RemoteQuery, WallpaperInfo};
+use wf_manager::ipc::{NoticeLevel, RemoteItem, RemotePage, RemoteQuery, WallpaperInfo};
 use wf_settings::Settings;
 use wf_workshop::{
     CommonsSet, NasaQuery, PicturePage, WallhavenQuery, WikimediaQuery, WorkshopPage, WorkshopQuery, WorkshopSort,
@@ -37,6 +37,8 @@ pub enum Effect {
     OnlineSearch(RemoteQuery),
     Download { source: String, id: String },
     Cancel(String),
+    CheckUpdates,
+    InstallUpdate,
 }
 
 const ONLINE_SOURCES: [&str; 3] = ["wallhaven", "nasa", "wikimedia"];
@@ -124,7 +126,8 @@ pub fn plan(
             vec![Effect::Save, Effect::Rescan]
         }
         Request::OpenFolder { id } => vec![Effect::Reveal(own_path(find(&id)?))],
-        Request::CheckUpdates => return Err("Checking for updates isn't available yet.".into()),
+        Request::CheckUpdates => vec![Effect::CheckUpdates],
+        Request::InstallUpdate => vec![Effect::InstallUpdate],
         Request::WorkshopSearch { query } => vec![Effect::WorkshopSearch(query)],
         Request::WorkshopSubscribe { id } | Request::WorkshopUnsubscribe { id } if !wf_workshop::is_workshop_id(&id) => {
             return Err("That isn't a Workshop item.".into());
@@ -159,12 +162,11 @@ fn is_color(s: &Setting) -> bool {
 /// The file to show for an item we can play today.
 fn playable(item: &Item) -> Result<String, String> {
     match item.kind {
-        Kind::Video | Kind::Image | Kind::Gif | Kind::Web | Kind::Application => item
+        Kind::Video | Kind::Image | Kind::Gif | Kind::Web | Kind::Application | Kind::Scene | Kind::Live2d => item
             .entry
             .as_ref()
             .map(|e| e.to_string_lossy().into_owned())
             .ok_or_else(|| "This wallpaper has no file to show.".into()),
-        Kind::Scene => Err("Scene wallpapers can't be shown yet.".into()),
         _ => Err("This kind of wallpaper can't be shown yet.".into()),
     }
 }
@@ -275,6 +277,26 @@ pub fn merged_properties(folder: &Path, values: &BTreeMap<String, Map<String, Va
         }
     }
     props
+}
+
+// ---- updates ----
+
+/// True when this copy can verify (and so install) updates.
+pub fn updates_configured() -> bool {
+    wf_update::RELEASE_PUBLIC_KEY.is_some()
+}
+
+/// What to tell the user after a check that found no installable update. `result` holds
+/// the newer version, if any. Automatic checks only speak up about errors worth seeing.
+pub fn update_notice(configured: bool, result: &Result<Option<String>, String>, manual: bool) -> Option<(NoticeLevel, String)> {
+    if !configured {
+        return manual.then(|| (NoticeLevel::Info, "Updates aren't set up yet.".into()));
+    }
+    match result {
+        Ok(Some(v)) => Some((NoticeLevel::Info, format!("Version {v} is available."))),
+        Ok(None) => manual.then(|| (NoticeLevel::Info, "You're up to date.".into())),
+        Err(e) => manual.then(|| (NoticeLevel::Error, format!("Couldn't check for updates: {e}"))),
+    }
 }
 
 // ---- workshop and online sources ----
@@ -412,8 +434,10 @@ mod tests {
         assert_eq!(all, [Effect::Wallpaper { path: path.clone(), key: "*".into() }]);
         let one = Request::SetWallpaper { id: sea.id.clone(), monitor: Some(r"\\.\DISPLAY2".into()) };
         assert_eq!(run(one, &mut s, &items, &managed).unwrap(), [Effect::Wallpaper { path, key: r"\\.\DISPLAY2".into() }]);
-        let scene = Request::SetWallpaper { id: by_title(&items, "Scene").id.clone(), monitor: None };
-        assert!(run(scene, &mut s, &items, &managed).unwrap_err().contains("Scene"));
+        let scene = by_title(&items, "Scene");
+        let fx = run(Request::SetWallpaper { id: scene.id.clone(), monitor: None }, &mut s, &items, &managed).unwrap();
+        let path = scene.entry.as_ref().unwrap().to_string_lossy().into_owned();
+        assert_eq!(fx, [Effect::Wallpaper { path, key: "*".into() }], "scenes play now");
         let gone = Request::SetWallpaper { id: "wf-0".into(), monitor: None };
         assert!(run(gone, &mut s, &items, &managed).is_err());
         let _ = std::fs::remove_dir_all(d);
@@ -526,7 +550,8 @@ mod tests {
         assert!(run(Request::AddLibraryFolder { path: "relative".into() }, &mut s, &[], m).is_err());
         run(Request::RemoveLibraryFolder { path: r"D:\Walls".into() }, &mut s, &[], m).unwrap();
         assert!(s.library_folders.is_empty());
-        assert!(run(Request::CheckUpdates, &mut s, &[], m).unwrap_err().contains("isn't available yet"));
+        assert_eq!(run(Request::CheckUpdates, &mut s, &[], m).unwrap(), [Effect::CheckUpdates]);
+        assert_eq!(run(Request::InstallUpdate, &mut s, &[], m).unwrap(), [Effect::InstallUpdate]);
         assert!(run(Request::WorkshopSubscribe { id: "../x".into() }, &mut s, &[], m).is_err());
         assert_eq!(
             run(Request::WorkshopSubscribe { id: "123456".into() }, &mut s, &[], m).unwrap(),
@@ -534,6 +559,20 @@ mod tests {
         );
         let bad = RemoteQuery { source: "evil".into(), ..RemoteQuery::default() };
         assert!(run(Request::OnlineSearch { query: bad }, &mut s, &[], m).is_err());
+    }
+
+    #[test]
+    fn update_checks_say_the_right_thing() {
+        let not_set_up = Some((NoticeLevel::Info, "Updates aren't set up yet.".to_string()));
+        assert_eq!(update_notice(false, &Ok(None), true), not_set_up);
+        assert_eq!(update_notice(false, &Err("HTTP 404".into()), true), not_set_up, "no error while unconfigured");
+        assert_eq!(update_notice(false, &Ok(None), false), None, "automatic checks stay quiet");
+        assert_eq!(update_notice(true, &Ok(None), true).unwrap().1, "You're up to date.");
+        assert_eq!(update_notice(true, &Ok(None), false), None);
+        assert_eq!(update_notice(true, &Err("offline".into()), true).unwrap().0, NoticeLevel::Error);
+        assert_eq!(update_notice(true, &Err("offline".into()), false), None);
+        assert!(update_notice(true, &Ok(Some("1.2.3".into())), false).unwrap().1.contains("1.2.3"));
+        assert!(!updates_configured(), "no release key is built in yet");
     }
 
     #[test]

@@ -5,12 +5,14 @@
 
 mod app;
 mod desktop;
+mod gfx;
 mod gpu;
 mod library;
 mod live;
 mod manage;
 mod plan;
 mod playlist;
+mod quality;
 mod source;
 mod system;
 mod tray;
@@ -24,7 +26,7 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
-    TranslateMessage, WM_QUIT,
+    TranslateMessage, WM_CLOSE, WM_QUIT,
 };
 use wf_settings::Settings;
 use wf_system::single_instance::{self, Instance};
@@ -47,6 +49,8 @@ fn main() {
         }
     };
     system::lower_priority();
+    // Confirms an update that just started (so it isn't rolled back) and tidies leftovers.
+    let _ = wf_update::Updater::new(wf_update::UpdateConfig::default()).finish_after_restart();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tray_only = args.iter().any(|a| a == TRAY_ARG);
@@ -69,7 +73,7 @@ fn main() {
         },
     };
 
-    let gpu = match gpu::Gpu::new() {
+    let gpu = match gpu::Gpu::new(quality::gpu_policy(settings.gpu_policy)) {
         Ok(g) => g,
         Err(e) => {
             system::message(&format!("Couldn't start the graphics device: {}", e.message()), true);
@@ -98,7 +102,9 @@ fn main() {
         // SAFETY: standard Win32 message pump on the thread that owns our windows.
         unsafe {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                if msg.message == WM_QUIT {
+                // `taskkill` (without /F) posts WM_CLOSE to our visible windows, which may be
+                // only the manager: treat any posted close as "exit" rather than "close that window".
+                if msg.message == WM_QUIT || msg.message == WM_CLOSE {
                     break 'run;
                 }
                 let _ = TranslateMessage(&msg);
@@ -109,6 +115,9 @@ fn main() {
             if !app.handle(cmd) {
                 break 'run;
             }
+        }
+        if app.exit {
+            break 'run;
         }
         if std::mem::take(&mut activated) || guard.wait_for_activation(Duration::ZERO) {
             // Someone started a second copy: show them the window they were after.
@@ -131,6 +140,14 @@ fn main() {
         }
     }
     app.shut_down();
+    if let Some((updater, staged)) = app.take_staged_update() {
+        // The new copy needs the single-instance lock and the desktop to itself.
+        drop(app);
+        drop(guard);
+        if let Err(e) = updater.apply_on_exit(staged) {
+            system::message(&format!("The update couldn't be installed: {e}"), true);
+        }
+    }
 }
 
 /// Settings from disk. A first run starts muted; a broken file is reported once.

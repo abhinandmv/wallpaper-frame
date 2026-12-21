@@ -93,6 +93,15 @@ impl Source {
         }
     }
 
+    /// Quality limits: videos decode no taller than `video_max_h`; animated images redraw at
+    /// most `fps` times a second (skipping frames rather than slowing down).
+    pub fn set_limits(&mut self, video_max_h: u32, fps: u32) {
+        match self {
+            Self::Video(v) => v.max_h = video_max_h,
+            Self::Picture(p) => p.min_gap = Duration::from_secs_f64(1.0 / f64::from(fps.max(1))),
+        }
+    }
+
     pub fn is_video(&self) -> bool {
         matches!(self, Self::Video(_))
     }
@@ -133,6 +142,7 @@ pub struct Video {
     size: Option<Size>,
     last_pts: Option<i64>,
     applied: Option<Playback>,
+    max_h: u32,
 }
 
 impl Video {
@@ -161,7 +171,7 @@ impl Video {
             engine.SetLoop(true)?;
             engine.SetAutoPlay(true)?;
             engine.SetSource(&BSTR::from(path))?;
-            Ok(Self { engine, failed, frame: None, size: None, last_pts: None, applied: None })
+            Ok(Self { engine, failed, frame: None, size: None, last_pts: None, applied: None, max_h: u32::MAX })
         }
     }
 
@@ -176,6 +186,7 @@ impl Video {
             if self.engine.GetNativeVideoSize(Some(&mut w), Some(&mut h)).is_err() || w == 0 || h == 0 {
                 return false;
             }
+            let (w, h) = crate::quality::video_size(w, h, self.max_h);
             let size = Size::new(w as i32, h as i32);
             if self.size != Some(size) || self.frame.is_none() {
                 match frame_texture(gpu, w, h) {
@@ -259,6 +270,8 @@ pub struct Picture {
     paused: bool,
     speed: f32,
     next_at: Option<Instant>,
+    /// Shortest time between two redraws.
+    min_gap: Duration,
 }
 
 impl Picture {
@@ -274,7 +287,7 @@ impl Picture {
         if !image.is_animated() {
             image.frames[0].pixels = Vec::new(); // the GPU has its own copy; stills never change
         }
-        Ok(Self { image, cap, bitmap, frame: 0, shown: false, paused: false, speed: 1.0, next_at: None })
+        Ok(Self { image, cap, bitmap, frame: 0, shown: false, paused: false, speed: 1.0, next_at: None, min_gap: Duration::ZERO })
     }
 
     fn delay(&self) -> Duration {
@@ -294,13 +307,21 @@ impl Picture {
         if self.paused || now < due {
             return false;
         }
-        self.frame = (self.frame + 1) % self.image.frames.len();
+        // Every frame whose time has come; only the last one is drawn.
+        let mut due = due;
+        for _ in 0..self.image.frames.len() {
+            if due > now {
+                break;
+            }
+            self.frame = (self.frame + 1) % self.image.frames.len();
+            due += self.delay();
+        }
         let pixels = &self.image.frames[self.frame].pixels;
         // SAFETY: the buffer covers the whole bitmap at the image stride.
         let _ = unsafe { self.bitmap.CopyFromMemory(None, pixels.as_ptr().cast(), self.image.stride() as u32) };
         // Keep the rhythm, but don't try to catch up after a long stall.
-        let next = due + self.delay();
-        self.next_at = Some(if next < now { now + self.delay() } else { next });
+        let next = if due <= now { now + self.delay() } else { due };
+        self.next_at = Some(next.max(now + self.min_gap));
         true
     }
 
@@ -320,7 +341,7 @@ mod tests {
     fn gpu() -> Option<Gpu> {
         // SAFETY: test-thread COM init for Media Foundation; harmless if already initialised.
         let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
-        Gpu::new().map_err(|_| eprintln!("no hardware GPU; skipped")).ok()
+        Gpu::new(wf_quality::GpuPolicy::Auto).map_err(|_| eprintln!("no hardware GPU; skipped")).ok()
     }
 
     fn temp_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
@@ -372,6 +393,13 @@ mod tests {
         let paused = Playback { paused: true, muted: true, volume: 0, speed: 1.0 };
         src.apply(paused, t);
         assert!(!src.update(&gpu, t + Duration::from_secs(1)) && src.next_due().is_none());
+        // A frame cap skips frames instead of slowing the animation down.
+        let mut capped = Source::open(&gpu, temp_file("cap.gif", TWO_FRAME_GIF).to_str().unwrap(), None).unwrap();
+        capped.set_limits(u32::MAX, 20); // 50 ms between redraws, frames are 20 ms
+        assert!(capped.update(&gpu, t));
+        assert!(capped.update(&gpu, t + Duration::from_millis(20)));
+        assert_eq!(capped.next_due(), Some(t + Duration::from_millis(70)));
+        assert!(capped.update(&gpu, t + Duration::from_millis(70)));
         // Double speed halves the delay.
         let t2 = t + Duration::from_secs(2);
         src.apply(Playback { paused: false, speed: 2.0, ..paused }, t2);

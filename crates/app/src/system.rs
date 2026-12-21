@@ -91,7 +91,7 @@ pub fn choose_file() -> Option<String> {
         &[
             (
                 w!("Wallpapers"),
-                w!("*.mp4;*.m4v;*.mov;*.wmv;*.mkv;*.avi;*.webm;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.html;*.htm;project.json;*.exe"),
+                w!("*.mp4;*.m4v;*.mov;*.wmv;*.mkv;*.avi;*.webm;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.html;*.htm;project.json;*.model3.json;scene.pkg;*.exe"),
             ),
             (w!("Videos"), w!("*.mp4;*.m4v;*.mov;*.wmv;*.mkv;*.avi;*.webm")),
             (w!("Images and GIFs"), w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff")),

@@ -68,7 +68,7 @@ pub fn roots(extra: &[String]) -> Vec<PathBuf> {
 pub fn menu_entries(items: &[Item]) -> Vec<Entry> {
     let mut entries: Vec<Entry> = items
         .iter()
-        .filter(|i| matches!(i.kind, Kind::Video | Kind::Image | Kind::Gif | Kind::Web | Kind::Application))
+        .filter(|i| matches!(i.kind, Kind::Video | Kind::Image | Kind::Gif | Kind::Web | Kind::Application | Kind::Scene | Kind::Live2d))
         .filter_map(|i| {
             let path = i.entry.as_ref()?.to_string_lossy().into_owned();
             Some(Entry { title: i.title.clone(), path })
@@ -107,7 +107,7 @@ mod tests {
             item("preset", Kind::Video, None),
         ];
         let titles: Vec<_> = menu_entries(&items).into_iter().map(|e| e.title).collect();
-        assert_eq!(titles, ["apple", "Demo", "Mango", "site", "zebra"]);
+        assert_eq!(titles, ["apple", "Demo", "Mango", "Scene", "site", "zebra"]);
     }
 
     #[test]

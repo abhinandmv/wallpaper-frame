@@ -8,15 +8,18 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use wf_fit::{Fit, Rect};
 use wf_pause::{Policy, Reach, Verdict};
+use wf_quality::{Governor, QualityKnobs};
 use wf_settings::{AppAction, FullscreenScope, MonitorLayout, Settings};
 use wf_system::hotkeys::{self, HotkeyAction, Hotkeys};
 use wf_system::startup;
 
+use crate::gfx::{self, Gfx};
 use crate::gpu::{Gpu, Surface};
 use crate::library::{self, Entry};
 use crate::live::{self, Approvals, Live, What};
 use crate::plan::{self, ALL_SCREENS};
 use crate::playlist::{Playlists, Rng};
+use crate::quality;
 use crate::source::{Playback, Source};
 use crate::system::{self, Monitor};
 use crate::tray::{self, Cmd, MenuState, Pick};
@@ -31,8 +34,10 @@ const TRIM_AFTER_LOAD: Duration = Duration::from_secs(4);
 pub struct App {
     /// Web page or program shown on each monitor (outside the shared-source path).
     lives: Vec<Option<Live>>,
-    // Field order matters: sources (media engines) and surfaces drop before the GPU.
+    // Field order matters: sources (media engines), scenes / models and surfaces drop before the GPU.
     sources: HashMap<String, Source>,
+    /// Scene or Live2D model drawn on each monitor.
+    gfx: Vec<Option<Gfx>>,
     surfaces: Vec<Option<Surface>>,
     gpu: Gpu,
     tray: HWND,
@@ -71,6 +76,16 @@ pub struct App {
     media: Option<wf_media::MediaWatcher>,
     next_probe: Instant,
     trim_at: Option<Instant>,
+    /// What presets look at, the preset in effect, and its knobs.
+    quality_ctx: wf_quality::Context,
+    quality_now: wf_settings::Quality,
+    knobs: QualityKnobs,
+    governor: Governor,
+    adapters: Vec<wf_quality::AdapterInfo>,
+    /// Latest system audio spectrum, for scenes that react to sound.
+    spectrum: Option<[f32; 128]>,
+    /// Set when the loop should end (e.g. to finish installing an update).
+    pub exit: bool,
 }
 
 impl App {
@@ -78,9 +93,12 @@ impl App {
         let hotkeys = settings.hotkeys.then(|| hotkeys::register(Some(tray)));
         let scan = library::scan_in_background(settings.library_folders.clone());
         let approvals = Approvals::load(settings_path.as_ref().and_then(|p| Some(p.parent()?.join("approved-apps.json"))));
+        let ceiling = wf_settings::Quality::default();
+        let knobs = QualityKnobs::for_preset(ceiling, &wf_quality::Context::default());
         let mut app = Self {
             lives: Vec::new(),
             sources: HashMap::new(),
+            gfx: Vec::new(),
             surfaces: Vec::new(),
             gpu,
             tray,
@@ -113,9 +131,58 @@ impl App {
             media: None,
             next_probe: Instant::now(),
             trim_at: None,
+            quality_ctx: wf_quality::Context::default(),
+            quality_now: ceiling,
+            knobs,
+            governor: Governor::new(ceiling, knobs.fps),
+            adapters: Vec::new(),
+            spectrum: None,
+            exit: false,
         };
         app.playlists.sync(&app.settings, &mut app.rng, Instant::now());
+        app.retune();
         app
+    }
+
+    /// Works out the preset (Auto's pick or the fixed one) from the GPU, monitors and power,
+    /// and restarts the frame-time governor under it.
+    pub fn retune(&mut self) {
+        let ctx = wf_quality::Context {
+            gpu: self.gpu.adapter.clone(),
+            monitors: wf_quality::monitors(),
+            power: wf_quality::power(),
+            fps_cap: self.settings.fps_cap,
+        };
+        self.adapters = wf_quality::list_adapters().unwrap_or_default().into_iter().filter(|a| !a.software).collect();
+        let ceiling = quality::mode(&self.settings).resolve(&ctx);
+        self.quality_ctx = ctx;
+        self.set_quality(ceiling);
+        self.governor = Governor::new(ceiling, self.knobs.fps);
+    }
+
+    /// Applies a preset's knobs to everything running. Image decode sizes follow on the next refresh.
+    fn set_quality(&mut self, q: wf_settings::Quality) {
+        self.quality_now = q;
+        self.knobs = QualityKnobs::for_preset(q, &self.quality_ctx);
+        for l in self.lives.iter().flatten() {
+            l.set_fps(self.knobs.web_fps);
+        }
+        for src in self.sources.values_mut() {
+            src.set_limits(self.knobs.video_max_height, self.knobs.fps);
+        }
+    }
+
+    /// Recreates the graphics device on the adapter the settings ask for, and everything on it.
+    pub fn switch_gpu(&mut self) {
+        self.gfx.clear();
+        self.sources.clear();
+        self.surfaces.clear();
+        match Gpu::new(quality::gpu_policy(self.settings.gpu_policy)) {
+            Ok(g) => self.gpu = g,
+            Err(e) => system::message(&format!("Couldn't switch the graphics card: {}", e.message()), true),
+        }
+        self.retune();
+        self.reattach();
     }
 
     /// Recreates one wallpaper window per monitor behind the desktop icons.
@@ -172,12 +239,14 @@ impl App {
         }
 
         self.sync_lives(&shown);
+        self.sync_gfx(&shown);
         let mut keep = HashMap::new();
         for (path, group) in plan::group(&shown) {
-            if live::live_kind(&path).is_some() {
+            if live::live_kind(&path).is_some() || gfx::kind(&path).is_some() {
                 continue;
             }
-            let cap = plan::decode_cap(self.settings.layout, &self.fits, &self.rects, &group);
+            let cap = plan::decode_cap(self.settings.layout, &self.fits, &self.rects, &group)
+                .map(|c| quality::texture_cap(c, self.knobs.max_texture_size));
             let reused = self.sources.remove(&path).filter(|src| src.decoded_with().is_none_or(|c| c == cap));
             let source = match reused {
                 Some(src) => Some(src),
@@ -193,13 +262,14 @@ impl App {
                     }
                 },
             };
-            if let Some(src) = source {
+            if let Some(mut src) = source {
+                src.set_limits(self.knobs.video_max_height, self.knobs.fps);
                 keep.insert(path, src);
             }
         }
         self.sources = keep; // drops sources nobody shows any more
-        for (slot, live) in shown.iter_mut().zip(&self.lives) {
-            if slot.as_ref().is_some_and(|p| !self.sources.contains_key(p)) && live.is_none() {
+        for ((slot, live), g) in shown.iter_mut().zip(&self.lives).zip(&self.gfx) {
+            if slot.as_ref().is_some_and(|p| !self.sources.contains_key(p)) && live.is_none() && g.is_none() {
                 *slot = None;
             }
         }
@@ -256,6 +326,51 @@ impl App {
                     system::message(&format!("Couldn't open {path}:\n{e}"), true);
                     self.failed.insert(path);
                 }
+            }
+        }
+    }
+
+    /// Opens / closes the scene or Live2D model each monitor shows; kept like [`Self::sync_lives`].
+    fn sync_gfx(&mut self, shown: &[Option<String>]) {
+        let n = self.monitors.len();
+        self.gfx.truncate(n);
+        self.gfx.resize_with(n, || None);
+        for i in 0..n {
+            let rect = self.monitors[i].rect;
+            let want = shown.get(i).cloned().flatten().filter(|p| gfx::kind(p).is_some());
+            if let (Some(g), Some(p)) = (&self.gfx[i], &want)
+                && &g.path == p
+                && g.rect == rect
+            {
+                continue;
+            }
+            self.gfx[i] = None;
+            let Some(path) = want else { continue };
+            if self.failed.contains(&path) {
+                continue;
+            }
+            let q = quality::scene_quality(self.quality_now);
+            match Gfx::open(&self.gpu, &path, rect, q, &self.settings.property_values) {
+                Ok(mut g) => {
+                    if let Some(m) = &self.media {
+                        let all = wf_media::Changes { session: true, ..Default::default() };
+                        g.queue_media(&live::media_events(m.latest().as_ref(), all));
+                    }
+                    self.gfx[i] = Some(g);
+                    self.trim_at = Some(Instant::now() + TRIM_AFTER_LOAD);
+                }
+                Err(e) => {
+                    system::message(&format!("Couldn't open {path}:\n{e}"), true);
+                    self.failed.insert(path);
+                }
+            }
+        }
+        // A scene's own sounds play once, from the first monitor showing it.
+        let cache = library::downloads_dir().with_file_name("sounds");
+        let mut sounding: HashSet<String> = self.gfx.iter().flatten().filter(|g| g.has_sounds()).map(|g| g.path.clone()).collect();
+        for g in self.gfx.iter_mut().flatten() {
+            if sounding.insert(g.path.clone()) {
+                g.start_sounds(&cache);
             }
         }
     }
@@ -327,6 +442,11 @@ impl App {
                 desktop::keep_behind_icons(l.hwnd(), t);
             }
         }
+        // shortcut: Auto follows the power state only here, once a second via the pause probe;
+        // listen for WM_POWERBROADCAST power-source changes if that lags noticeably.
+        if self.settings.quality_mode == wf_settings::QualityMode::Auto && wf_quality::power() != self.quality_ctx.power {
+            self.retune();
+        }
     }
 
     /// Pushes pause / sound / speed to every source from the monitors that show it.
@@ -348,6 +468,15 @@ impl App {
             l.apply(paused, muted);
             self.all_paused &= paused;
         }
+        for (i, g) in self.gfx.iter_mut().enumerate() {
+            let Some(g) = g else { continue };
+            let verdict = self.verdicts.get(i).copied().unwrap_or(Verdict::Play);
+            let paused = matches!(verdict, Verdict::Pause(_));
+            let sound = self.settings.sound_for(&g.path);
+            g.apply(paused, self.settings.sound.muted || sound.muted || verdict == Verdict::PlayMuted, sound.volume);
+            self.video_live |= !paused; // frames are paced by the display, like video
+            self.all_paused &= paused;
+        }
         self.sync_listeners(now);
         if self.all_paused && !was_paused {
             system::trim_memory();
@@ -356,17 +485,19 @@ impl App {
 
     /// Starts audio capture and now-playing while a web page plays; stops them otherwise.
     fn sync_listeners(&mut self, now: Instant) {
-        let wanted = live::listeners_wanted(self.lives.iter().flatten().map(|l| (l.what(), l.is_paused())));
-        if !wanted {
+        let web = live::listeners_wanted(self.lives.iter().flatten().map(|l| (l.what(), l.is_paused())));
+        let playing = || self.gfx.iter().flatten().filter(|g| !g.is_paused());
+        let (audio, media) = (web || playing().any(|g| g.audio), web || playing().any(|g| g.scripts));
+        if !audio {
             self.capture = None; // dropping stops and joins the threads
-            self.media = None;
-            return;
-        }
-        if self.capture.is_none() {
+            self.spectrum = None;
+        } else if self.capture.is_none() {
             self.capture = wf_audio::LoopbackCapture::start().ok();
             self.next_audio = now;
         }
-        if self.media.is_none() {
+        if !media {
+            self.media = None;
+        } else if self.media.is_none() {
             self.media = Some(wf_media::MediaWatcher::start(Duration::from_millis(500)));
         }
     }
@@ -381,12 +512,16 @@ impl App {
             for l in self.lives.iter().flatten().filter(|l| !l.is_paused()) {
                 l.send_audio(&spectrum);
             }
+            self.spectrum = Some(spectrum);
         }
         if let Some(m) = &self.media {
             for ev in m.events().try_iter() {
                 let events = live::media_events(ev.now.as_ref(), ev.changes);
                 for l in self.lives.iter().flatten() {
                     l.send_media(&events);
+                }
+                for g in self.gfx.iter_mut().flatten() {
+                    g.queue_media(&events);
                 }
             }
         }
@@ -432,6 +567,9 @@ impl App {
         }
         for (i, surface) in self.surfaces.iter().enumerate() {
             let Some(surface) = surface else { continue };
+            if self.gfx.get(i).is_some_and(Option::is_some) {
+                continue; // drawn below
+            }
             let path = self.shown.get(i).cloned().flatten();
             let playing = !matches!(self.verdicts.get(i), Some(Verdict::Pause(_)));
             let new_frame = path.as_ref().is_some_and(|p| fresh.contains(p));
@@ -448,6 +586,36 @@ impl App {
             let _ = self.gpu.draw(surface, picture);
             self.dirty[i] = false;
         }
+        self.render_gfx(now);
+    }
+
+    /// Scenes and models whose next frame is due; frame times feed the governor.
+    fn render_gfx(&mut self, now: Instant) {
+        if !self.gfx.iter().flatten().any(|g| g.next_due().is_some_and(|t| t <= now)) {
+            return;
+        }
+        let mut cursor = windows::Win32::Foundation::POINT::default();
+        // SAFETY: read-only cursor query.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor) };
+        let frame = gfx::Frame {
+            cursor,
+            desktop_down: desktop::pressed_on_desktop(cursor),
+            audio: self.spectrum.as_ref(),
+            fps: self.knobs.fps,
+            render_scale: self.knobs.render_scale,
+        };
+        let mut work = Vec::new();
+        for (g, surface) in self.gfx.iter_mut().zip(&self.surfaces) {
+            if let (Some(g), Some(surface)) = (g, surface) {
+                work.extend(g.frame(&self.gpu, surface, now, &frame));
+            }
+        }
+        for w in work {
+            if let Some(q) = self.governor.observe(w) {
+                self.set_quality(q);
+                self.publish();
+            }
+        }
     }
 
     /// True while a video plays: the loop then runs at the display's refresh rate.
@@ -459,7 +627,8 @@ impl App {
     pub fn idle_wait(&self, now: Instant) -> Duration {
         let mut next = self.next_probe;
         let timers = [self.playlists.next_due(), self.trim_at, self.capture.as_ref().map(|_| self.next_audio)];
-        for t in timers.into_iter().flatten().chain(self.sources.values().filter_map(Source::next_due)) {
+        let frames = self.gfx.iter().flatten().filter_map(Gfx::next_due);
+        for t in timers.into_iter().flatten().chain(self.sources.values().filter_map(Source::next_due)).chain(frames) {
             next = next.min(t);
         }
         next.saturating_duration_since(now)
@@ -568,6 +737,9 @@ impl App {
             fps_cap: self.settings.fps_cap,
             pause_fullscreen: self.settings.pause.fullscreen,
             start_with_windows: matches!(startup::status(), Ok(Some(_))),
+            quality: (self.settings.quality_mode == wf_settings::QualityMode::Fixed).then_some(self.settings.quality),
+            gpu: self.settings.gpu_policy,
+            update: self.update_version(),
             library: self.library.as_deref(),
         };
         let Some(pick) = tray::show_menu(self.tray, &state) else { return true };
@@ -608,10 +780,28 @@ impl App {
             Pick::Fps(fps) => {
                 self.settings.fps_cap = fps;
                 self.save();
-                for l in self.lives.iter().flatten() {
-                    l.set_fps(fps);
-                }
+                self.retune();
             }
+            Pick::Quality(q) => {
+                match q {
+                    None => self.settings.quality_mode = wf_settings::QualityMode::Auto,
+                    Some(q) => {
+                        self.settings.quality_mode = wf_settings::QualityMode::Fixed;
+                        self.settings.quality = q;
+                    }
+                }
+                self.save();
+                self.retune();
+                self.refresh();
+                self.publish();
+            }
+            Pick::Gpu(g) => {
+                self.settings.gpu_policy = g;
+                self.save();
+                self.switch_gpu();
+                self.publish();
+            }
+            Pick::InstallUpdate => self.install_update(),
             Pick::PauseFullscreen => {
                 self.settings.pause.fullscreen = !self.settings.pause.fullscreen;
                 self.save();
@@ -642,6 +832,7 @@ impl App {
         self.capture = None;
         self.media = None;
         self.lives.clear(); // closes pages and programs
+        self.gfx.clear();
         self.sources.clear();
         self.surfaces.clear();
         if let Some(t) = self.target {

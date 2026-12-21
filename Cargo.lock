@@ -806,6 +806,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wf-release"
+version = "0.2.0"
+dependencies = [
+ "miniz_oxide",
+ "wf-import",
+ "wf-update",
+]
+
+[[package]]
 name = "wf-render"
 version = "0.2.0"
 dependencies = [
