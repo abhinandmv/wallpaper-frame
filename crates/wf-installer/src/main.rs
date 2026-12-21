@@ -69,7 +69,9 @@ fn parse(mut args: Vec<String>) -> Result<Opts, String> {
         }
         None => false,
     };
-    let uninstall = flag("--uninstall");
+    // run as uninstall.exe it is the uninstaller (older Installed-apps entries passed no flag)
+    let as_uninstaller = std::env::current_exe().ok().is_some_and(|e| e.file_name().is_some_and(|n| n.eq_ignore_ascii_case(setup::UNINSTALLER)));
+    let uninstall = flag("--uninstall") || as_uninstaller;
     let quiet = flag("--quiet");
     if let Some(extra) = args.first() {
         return Err(format!("Unknown option: {extra}"));
@@ -122,12 +124,14 @@ fn install(o: &Opts) -> Result<(), String> {
     let update = o.dir.join(setup::APP_EXE).is_file();
     let flow = ui::Flow {
         heading: if update { format!("Update wallpaper frame to {VERSION}") } else { format!("Install wallpaper frame {VERSION}") },
-        describe: Box::new(|dir: &Path| format!("wallpaper frame will be installed in:\n{}\n\nNo administrator rights are needed.", dir.display())),
+        content: "Live wallpapers for your Windows desktop.".into(),
+        describe: Box::new(|dir: &Path| format!("Into {}", dir.display())),
         option: ("Create a desktop shortcut".into(), true),
         action: if update { "Update".into() } else { "Install".into() },
         change_dir: true,
+        footer: "Installs just for you — no administrator rights needed.".into(),
         working: "Installing wallpaper frame…".into(),
-        done_heading: "wallpaper frame is installed".into(),
+        done_heading: "All set — wallpaper frame is installed".into(),
         done_option: Some(("Start wallpaper frame now".into(), true)),
         work: Box::new(move |dir, desktop| {
             install_into(&places, &bytes, &dir, desktop)?;
@@ -171,18 +175,21 @@ fn uninstall(o: &Opts) -> Result<(), String> {
     } else {
         let flow = ui::Flow {
             heading: "Uninstall wallpaper frame".into(),
-            describe: Box::new(|dir: &Path| {
-                format!("This removes wallpaper frame from:\n{}\n\nand its Start menu and desktop shortcuts. Your wallpaper folder is kept.", dir.display())
-            }),
-            option: ("Also delete my wallpaper frame settings".into(), false),
+            content: "This also removes its Start menu and desktop shortcuts. Your wallpapers in its wallpapers folder are kept unless you tick the box below.".into(),
+            describe: Box::new(|dir: &Path| format!("Remove it from {}", dir.display())),
+            option: ("Also delete my wallpapers and settings".into(), false),
             action: "Uninstall".into(),
             change_dir: false,
+            footer: String::new(),
             working: "Removing wallpaper frame…".into(),
             done_heading: "wallpaper frame has been removed".into(),
             done_option: None,
             work: Box::new(move |dir, wipe| {
                 let stuck = remove(&places, &dir, wipe)?;
-                Ok(if stuck == 0 {
+                let kept = dir.join(setup::WALLPAPERS);
+                Ok(if stuck == 0 && !wipe && kept.is_dir() {
+                    format!("Your wallpapers are still in:\n{}", kept.display())
+                } else if stuck == 0 {
                     "Thanks for trying it.".to_string()
                 } else {
                     format!("{stuck} file(s) were in use and stay until you delete them:\n{}", dir.display())
@@ -217,7 +224,7 @@ fn remove(p: &Places, dir: &Path, wipe_settings: bool) -> Result<usize, String> 
     }
     win::unregister(&p.reg_key);
     let keep = setup::is_inside(&p.me, dir).then_some(p.me.as_path());
-    let stuck = setup::clear(dir, keep);
+    let stuck = setup::clear(dir, keep, !wipe_settings);
     if wipe_settings {
         for var in ["APPDATA", "LOCALAPPDATA"] {
             if let Some(base) = std::env::var_os(var) {

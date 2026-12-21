@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 /// The app exe inside the install folder.
 pub const APP_EXE: &str = "wallpaper-frame.exe";
+/// The app's own wallpaper folder inside the install folder (the default Library).
+pub const WALLPAPERS: &str = "wallpapers";
 /// The installer copies itself here so "Uninstall" in Windows settings can run it.
 pub const UNINSTALLER: &str = "uninstall.exe";
 
@@ -55,12 +57,12 @@ pub fn keep_uninstaller(own_exe: &Path, dir: &Path) -> io::Result<PathBuf> {
 
 /// Deletes everything in the install folder except `keep` (the running uninstaller, which
 /// Windows will not let go of while it runs). Returns the files that could not be removed.
-pub fn clear(dir: &Path, keep: Option<&Path>) -> Vec<PathBuf> {
+pub fn clear(dir: &Path, keep: Option<&Path>, keep_wallpapers: bool) -> Vec<PathBuf> {
     let mut stuck = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else { return stuck };
     for entry in entries.flatten() {
         let p = entry.path();
-        if keep.is_some_and(|k| same_file(k, &p)) {
+        if keep.is_some_and(|k| same_file(k, &p)) || (keep_wallpapers && entry.file_name().eq_ignore_ascii_case(WALLPAPERS)) {
             continue;
         }
         let gone = if p.is_dir() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
@@ -164,9 +166,14 @@ mod tests {
         assert!(leftovers.is_empty(), "staging files left behind");
 
         fs::write(dir.join(UNINSTALLER), b"me").unwrap();
-        assert!(clear(&dir, Some(&dir.join(UNINSTALLER))).is_empty());
-        let left: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
-        assert_eq!(left, [std::ffi::OsString::from(UNINSTALLER)]);
+        fs::create_dir_all(dir.join(WALLPAPERS)).unwrap();
+        fs::write(dir.join(WALLPAPERS).join("mine.mp4"), b"v").unwrap();
+        assert!(clear(&dir, Some(&dir.join(UNINSTALLER)), true).is_empty());
+        let mut left: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        left.sort();
+        assert_eq!(left, [std::ffi::OsString::from(UNINSTALLER), WALLPAPERS.into()], "the wallpapers stay");
+        assert!(clear(&dir, Some(&dir.join(UNINSTALLER)), false).is_empty());
+        assert!(!dir.join(WALLPAPERS).exists(), "unless asked to delete them");
         fs::remove_dir_all(&dir).unwrap();
     }
 

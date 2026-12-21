@@ -116,8 +116,8 @@ pub fn register(e: &Entry) -> windows::core::Result<()> {
         ("Publisher", "Abhinand Meethele Valappil".to_string()),
         ("DisplayIcon", app.display().to_string()),
         ("InstallLocation", e.dir.display().to_string()),
-        ("UninstallString", quoted.clone()),
-        ("QuietUninstallString", format!("{quoted} --quiet")),
+        ("UninstallString", format!("{quoted} --uninstall")),
+        ("QuietUninstallString", format!("{quoted} --uninstall --quiet")),
         ("URLInfoAbout", "https://github.com/abhinandmv/wallpaper-frame".to_string()),
     ];
     let dwords = [("EstimatedSize", (e.size_bytes / 1024) as u32), ("NoModify", 1), ("NoRepair", 1)];
