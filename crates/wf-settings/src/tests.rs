@@ -501,3 +501,130 @@ fn per_wallpaper_speed_overrides_the_global_one_and_is_clamped() {
     fs::write(&path, r#"{ "speed_tweaks": "fast" }"#).unwrap();
     assert!(load(&path).settings.speed_tweaks.is_empty());
 }
+
+fn widgets_from(json: &str) -> Vec<Widget> {
+    let tmp = TempDir::new("widgets");
+    let path = tmp.0.join("settings.json");
+    fs::write(&path, format!(r#"{{ "speed": 1.5, "widgets": {json} }}"#)).unwrap();
+    let loaded = load(&path);
+    assert!(loaded.problem.is_none(), "{:?}", loaded.problem);
+    assert_eq!(loaded.settings.speed, 1.5, "the rest of the file is kept");
+    loaded.settings.widgets
+}
+
+#[test]
+fn widgets_round_trip_with_the_agreed_json_names() {
+    let tmp = TempDir::new("widgets-rt");
+    let path = tmp.0.join("settings.json");
+    let kinds = [
+        (WidgetKind::Clock, "clock"),
+        (WidgetKind::Date, "date"),
+        (WidgetKind::System, "system"),
+        (WidgetKind::Network, "network"),
+        (WidgetKind::Battery, "battery"),
+        (WidgetKind::NowPlaying, "now_playing"),
+        (WidgetKind::Visualizer, "visualizer"),
+    ];
+    let widgets = kinds
+        .iter()
+        .map(|&(kind, name)| Widget {
+            id: name.into(),
+            kind,
+            monitor: "MON-A".into(),
+            enabled: false,
+            anchor_x: AnchorX::Right,
+            anchor_y: AnchorY::Center,
+            x: 48.5,
+            y: -20.25,
+            width: 3000.0,
+            height: 1500.0,
+            font_size: 33.3,
+            color: "#12abef".into(),
+            opacity: 0.7,
+        })
+        .collect();
+    let s = Settings { widgets, ..Settings::default() };
+    save(&s, &path).unwrap();
+    assert_eq!(load(&path).settings, s);
+
+    let json = serde_json::to_value(&s).unwrap();
+    for (w, (_, name)) in json["widgets"].as_array().unwrap().iter().zip(kinds) {
+        assert_eq!(w["kind"], name);
+        assert_eq!((&w["anchor_x"], &w["anchor_y"]), (&"right".into(), &"center".into()));
+        assert_eq!(w.as_object().unwrap().len(), 13);
+    }
+}
+
+#[test]
+fn files_without_widgets_or_with_a_wrong_shape_have_none() {
+    assert!(serde_json::from_str::<Settings>("{}").unwrap().widgets.is_empty());
+    for bad in ["7", "null", r#"{"a":1}"#, r#""clock""#] {
+        assert!(widgets_from(bad).is_empty(), "{bad}");
+    }
+}
+
+#[test]
+fn a_bad_widget_is_dropped_and_its_neighbours_kept() {
+    let got = widgets_from(
+        r##"[ { "id": "a", "kind": "clock" }, { "id": "b", "kind": "weather" }, { "id": "c" }, 7, null, [], "x",
+            { "id": "d", "kind": "date", "width": "wide" }, { "id": 5, "kind": "date" },
+            { "id": "e", "kind": "date", "enabled": "no" }, { "id": "z", "kind": "battery", "from_the_future": 1 } ]"##,
+    );
+    let ids: Vec<_> = got.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(ids, ["a", "z"]);
+}
+
+#[test]
+fn missing_and_out_of_range_widget_values_are_corrected() {
+    let got = widgets_from(
+        r##"[ { "kind": "clock" },
+            { "kind": "date", "x": 1e40, "y": -1e9, "width": null, "height": 1, "font_size": 9000, "color": "red", "opacity": 0 },
+            { "kind": "visualizer", "x": -5, "width": 1e30, "height": -4, "font_size": 1, "color": " #ABCDEF ", "opacity": 7,
+              "anchor_x": "middle", "anchor_y": "bottom" } ]"##,
+    );
+    let clock = &got[0];
+    assert_eq!((clock.width, clock.height), WidgetKind::Clock.default_size());
+    assert_eq!((clock.x, clock.y, clock.font_size, clock.opacity), (0.0, 0.0, 150.0, 1.0));
+    assert!(clock.enabled && clock.monitor.is_empty());
+    assert_eq!(clock.color, "#ffffff");
+
+    let date = &got[1];
+    assert_eq!((date.x, date.y, date.font_size, date.opacity), (0.0, -16384.0, 240.0, 0.2));
+    assert_eq!((date.width, date.height), WidgetKind::Date.min_size(240.0), "the box holds the text");
+    assert_eq!(date.color, "#ffffff");
+
+    let bars = &got[2];
+    assert_eq!((bars.x, bars.width, bars.height, bars.font_size, bars.opacity), (-5.0, 16384.0, 30.0, 12.0, 1.0));
+    assert_eq!((bars.anchor_x, bars.anchor_y), (AnchorX::Left, AnchorY::Bottom));
+    assert_eq!(bars.color, "#abcdef");
+
+    // NaN set in memory is fixed too, and never reaches the file.
+    let mut s = Settings { widgets: got, ..Settings::default() };
+    for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let w = &mut s.widgets[2];
+        (w.x, w.y, w.width, w.height, w.font_size, w.opacity) = (v, v, v, v, v, v);
+        s.tidy();
+        let w = &s.widgets[2];
+        assert_eq!((w.x, w.y, w.width, w.height, w.font_size, w.opacity), (0.0, 0.0, 620.0, 150.0, 26.0, 1.0));
+    }
+    for bad in ["", "#fff", "#12345g", "123456", "#1234567", "#ééé"] {
+        s.widgets[0].color = bad.into();
+        s.tidy();
+        assert_eq!(s.widgets[0].color, "#ffffff", "{bad}");
+    }
+}
+
+#[test]
+fn widget_ids_become_unique_and_the_list_is_capped() {
+    let got = widgets_from(
+        r#"[ { "kind": "clock" }, { "id": "a", "kind": "clock" }, { "id": " a ", "kind": "date" },
+            { "id": "w1", "kind": "date" }, { "id": "  ", "kind": "date" } ]"#,
+    );
+    let ids: Vec<_> = got.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(ids, ["w2", "a", "w3", "w1", "w4"], "existing ids are not taken over");
+
+    let many = format!("[{}]", vec![r#"{ "kind": "date" }"#; 500].join(","));
+    let got = widgets_from(&many);
+    let ids: HashSet<_> = got.iter().map(|w| &w.id).collect();
+    assert_eq!((got.len(), ids.len()), (MAX_WIDGETS, MAX_WIDGETS));
+}
