@@ -19,10 +19,15 @@
   <img src="https://img.shields.io/badge/language-Rust-b7410e" alt="Language: Rust">
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/desktop-page.png" width="820" alt="The wallpaper frame window on its Desktop page: a preview of the monitor with a wallpaper and widgets on it, a row of widgets to add below, and the wallpaper's settings beside it">
+</p>
+
 ## What it is
 
 wallpaper frame puts videos, images, GIFs, web pages, programs, Wallpaper Engine scenes and
-Live2D models behind your desktop icons. It lives in the tray, pauses itself when you don't need
+Live2D models behind your desktop icons, with widgets such as a clock, system readings and
+what's playing on top of them. It lives in the tray, pauses itself when you don't need
 it, and splits into a small UI process and a supervised worker that does all the drawing. It
 uses Windows' own media, imaging and graphics APIs, so there are no extra DLLs to ship.
 
@@ -89,6 +94,10 @@ and settings**; even then the wallpapers go to the Recycle Bin, not straight awa
 - **Delete** moves an item to the Recycle Bin and only works inside the wallpaper folder.
 - The Library updates on its own; it only shows a message when something couldn't be read.
 
+<p align="center">
+  <img src="docs/screenshots/library.png" width="820" alt="The Library page showing the twelve wallpapers that come with the app">
+</p>
+
 ### Wallpaper Engine and the Steam Workshop
 
 - **Discover > Installed from Steam** lists every Workshop wallpaper Steam has downloaded, including new
@@ -116,6 +125,29 @@ and settings**; even then the wallpapers go to the Recycle Bin, not straight awa
   slows or speeds videos, GIFs, scenes (particles, timelines, scripts), Live2D models and web
   pages.
 - **Volume** and mute in Settings.
+
+### Desktop widgets
+
+<p align="center">
+  <img src="docs/screenshots/widgets.png" width="820" alt="A desktop with a clock, the date, CPU and memory bars and network speed drawn over the wallpaper">
+</p>
+
+- Seven widgets: **Clock**, **Date**, **CPU and memory**, **Network speed**, **Battery**,
+  **Now playing** and an audio **Visualizer**. They are drawn over any kind of wallpaper and
+  behind your desktop icons, and they are the app's own: no skins or scripts to install.
+- Add one on the **Desktop** page by clicking its tile under the monitor preview, or drag the
+  tile onto the preview. Drag a widget to move it and pull a corner to resize it; it snaps to
+  edges, the centre and other widgets. Arrow keys move the selected widget, **Delete** removes it.
+- Each widget has its own monitor, size, colour and opacity, and can be switched off without
+  removing it. The layout is the same whatever wallpaper is showing and is kept across restarts.
+  A widget whose monitor is unplugged moves to the main one until it is back.
+- The clock and date follow your Windows time and date format. On a PC without a battery the
+  Battery widget isn't offered.
+- They are light: a widget is redrawn only when what it shows changes, and readings, audio
+  capture and now-playing are only running while a visible widget needs them. With no widgets,
+  nothing extra runs.
+- Widgets stop while the PC is locked, the screen is off or a fullscreen app covers their
+  monitor. Pausing wallpapers by hand leaves them running, except the visualizer.
 
 ### Arranging desktop widgets
 

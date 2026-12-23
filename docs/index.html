@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>wallpaper frame: live wallpapers for Windows</title>
-<meta name="description" content="Free, open-source live wallpapers for Windows. Videos, images, GIFs, web pages and Wallpaper Engine scenes, light on your PC.">
+<meta name="description" content="Free, open-source live wallpapers for Windows. Videos, images, GIFs, web pages and Wallpaper Engine scenes, with desktop widgets on top, light on your PC.">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <style>
   :root {
@@ -69,7 +69,8 @@
   .taskbar i.me { background: url(logo.svg) center / cover; }
 
   /* floating manager window */
-  .mgr { position: absolute; width: 54%; right: -18px; bottom: -16%; border-radius: 12px; overflow: hidden; background: #111215; border: 1px solid #2d2f37; box-shadow: 0 30px 70px rgba(0,0,0,.6); font-size: 11px; }
+  .mgr { position: absolute; width: 64%; height: auto; right: -18px; bottom: -16%; border-radius: 12px; display: block; background: #111215; border: 1px solid #2d2f37; box-shadow: 0 30px 70px rgba(0,0,0,.6); }
+  .shot { display: block; width: 100%; height: auto; border-radius: 16px; border: 1px solid var(--border); box-shadow: 0 30px 70px rgba(0,0,0,.35); }
   .mgr .bar { height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 10px; background: #191a1e; color: #cfd2d8; font-size: 11px; border-bottom: 1px solid #26282e; }
   .mgr .bar img { width: 14px; height: 14px; }
   .mgr .body { display: grid; grid-template-columns: 30% 1fr; min-height: 190px; }
@@ -169,6 +170,7 @@
     <a class="brand" href="#"><img src="logo.svg" alt="">wallpaper frame</a>
     <div class="links">
       <a href="#features">Features</a>
+      <a href="#widgets">Widgets</a>
       <a href="#workshop">Wallpaper Engine</a>
       <a href="#faq">FAQ</a>
       <a href="https://github.com/abhinandmv/wallpaper-frame">GitHub</a>
@@ -182,7 +184,7 @@
     <div>
       <span class="eyebrow"><b>New</b> Version 0.3.0 is out</span>
       <h1>Your desktop,<br><span class="grad">brought to life.</span></h1>
-      <p class="lead">Free, open-source live wallpapers for Windows. Videos, GIFs, web pages and Wallpaper Engine scenes, light enough to leave running while you game.</p>
+      <p class="lead">Free, open-source live wallpapers for Windows. Videos, GIFs, web pages and Wallpaper Engine scenes, with a clock and other widgets on top, light enough to leave running while you game.</p>
       <div class="cta">
         <a class="btn primary" href="https://github.com/abhinandmv/wallpaper-frame/releases/latest/download/wallpaperframe_installer.exe">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg>
@@ -209,23 +211,7 @@
       </div>
       <div class="taskbar" aria-hidden="true"><i></i><i></i><i class="me"></i><i></i><i></i></div>
 
-      <div class="mgr" aria-hidden="true">
-        <div class="bar"><img src="logo.svg" alt="">wallpaper frame</div>
-        <div class="body">
-          <div class="side"><div class="on">Library</div><div>Monitors</div><div>Playlists</div><div>Performance</div><div>Settings</div><div>Workshop</div></div>
-          <div class="main">
-            <h4>Library</h4>
-            <div class="grid">
-              <div class="card"><div class="th a"></div><div class="t">Night Hills <span class="tag">On screen</span></div></div>
-              <div class="card"><div class="th b"></div><div class="t">Lagoon</div></div>
-              <div class="card"><div class="th c"></div><div class="t">Ember Sky</div></div>
-              <div class="card"><div class="th d"></div><div class="t">Frost</div></div>
-              <div class="card"><div class="th e"></div><div class="t">Meadow</div></div>
-              <div class="card"><div class="th f"></div><div class="t">Neon Dusk</div></div>
-            </div>
-          </div>
-        </div>
-      </div>
+      <img class="mgr" src="screenshots/desktop-page.png" width="1360" height="860" alt="The wallpaper frame window: a preview of the desktop with widgets on it, and the widgets you can add">
     </div>
   </div>
 </header>
@@ -237,10 +223,10 @@
     <p class="sub">And nothing it shouldn't: no accounts, no ads, no tracking.</p>
   </div>
   <div class="wrap features">
-    <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M10 9l4 2-4 2z"/></svg></div><h3>Any wallpaper</h3><p>Videos, images, GIFs, web pages, apps, Live2D models and Wallpaper Engine scenes.</p></div>
+    <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M10 9l4 2-4 2z"/></svg></div><h3>Any wallpaper</h3><p>Videos, images, GIFs, web pages, apps, Live2D models and Wallpaper Engine scenes. Twelve come with the app.</p></div>
     <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg></div><h3>Light on your PC</h3><p>Written in Rust with hardware video decoding. Pauses itself when a game goes fullscreen.</p></div>
     <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="9" height="7" rx="1.5"/><rect x="13" y="5" width="9" height="7" rx="1.5"/><path d="M6 16h1M17 16h1M4 19h16"/></svg></div><h3>Every monitor</h3><p>One wallpaper stretched across your screens, or a different one on each.</p></div>
-    <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><circle cx="8" cy="17" r="3"/><circle cx="18" cy="15" r="3"/><path d="M11 17V5l10-2v12"/></svg></div><h3>Music and clocks</h3><p>Scenes react to your music and show what's playing, the time and the date.</p></div>
+    <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><circle cx="8" cy="17" r="3"/><circle cx="18" cy="15" r="3"/><path d="M11 17V5l10-2v12"/></svg></div><h3>Desktop widgets</h3><p>A clock, system readings, what's playing and more, on top of any wallpaper and behind your icons.</p></div>
     <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/><circle cx="18" cy="16" r="3"/></svg></div><h3>Playlists</h3><p>Rotate wallpapers on a timer or shuffle through a whole folder.</p></div>
     <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><path d="M3 7l9-4 9 4-9 4z"/><path d="M3 7v10l9 4 9-4V7"/></svg></div><h3>Wallpaper Engine</h3><p>Plays your Workshop scenes and videos, and can keep its own copies of them.</p></div>
     <div class="feature"><div class="ic"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 100 18 9 9 0 000-18z"/><path d="M12 7v5l3 2"/></svg></div><h3>Speed control</h3><p>Slow a wallpaper down, or speed it up, on its own or all at once.</p></div>
@@ -248,7 +234,23 @@
   </div>
 </section>
 
-<section id="workshop">
+<section id="widgets">
+  <div class="wrap split">
+    <img class="shot" src="screenshots/widgets.png" width="2560" height="1440" loading="lazy" alt="A desktop with a clock, the date, CPU and memory bars and network speed drawn over the wallpaper">
+    <div>
+      <div class="kicker">New in 0.3.0</div>
+      <h2>Widgets, right on your desktop</h2>
+      <p class="sub" style="margin-bottom:0">Clock, date, CPU and memory, network speed, battery, now playing and an audio visualizer, built in. No skins or extra apps to install.</p>
+      <ul class="checks">
+        <li><span><b>Put them anywhere.</b> Drag and resize them in the window or full-screen on your real desktop. They snap into line.</span></li>
+        <li><span><b>Make them yours.</b> Colour, opacity, size, boldness and any font installed on your PC.</span></li>
+        <li><span><b>Light by design.</b> A widget only redraws when what it shows changes, and with none added nothing extra runs.</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="workshop" class="alt">
   <div class="wrap split">
     <div>
       <div class="kicker">Wallpaper Engine</div>
@@ -261,7 +263,7 @@
       </ul>
     </div>
     <div class="panel" aria-hidden="true">
-      <div class="row"><b style="font-size:15px">Workshop</b><div class="seg grow"><span class="on">Installed</span><span>Browse</span></div></div>
+      <div class="row"><b style="font-size:15px">Discover</b><div class="seg grow"><span>Free pictures</span><span>Steam Workshop</span><span class="on">Installed from Steam</span></div></div>
       <div class="row"><div class="seg"><span>All (6)</span><span>Copied (4)</span><span class="on">Not copied (2)</span></div><span class="grow"></span><span class="btn small">Copy selected (1)</span><span class="btn small primary">Copy all (2)</span></div>
       <div class="mini">
         <div class="card"><span class="box on"></span><div class="th b"></div><div class="t">Lagoon <span class="pill no">Not copied</span></div></div>
@@ -272,7 +274,7 @@
   </div>
 </section>
 
-<section class="alt">
+<section>
   <div class="wrap center">
     <div class="kicker">Get started</div>
     <h2>Up and running in a minute</h2>
@@ -280,8 +282,8 @@
   </div>
   <div class="wrap steps">
     <div class="step"><h3>Install</h3><p>Run the installer and click Install. It sets up for your user only, so it never asks for admin rights.</p></div>
-    <div class="step"><h3>Add wallpapers</h3><p>Drop in videos, pictures or GIFs, or copy your Wallpaper Engine wallpapers across.</p></div>
-    <div class="step"><h3>Pick one</h3><p>Click a wallpaper in the Library and it's on your desktop. Change speed, sound and fit any time.</p></div>
+    <div class="step"><h3>Add wallpapers</h3><p>Twelve come with the app. Drop in your own videos, pictures or GIFs, or copy your Wallpaper Engine wallpapers across.</p></div>
+    <div class="step"><h3>Make it yours</h3><p>Click a wallpaper in the Library and it's on your desktop. Add a clock or other widgets on the Desktop page.</p></div>
   </div>
 </section>
 
@@ -306,8 +308,10 @@
   <div class="wrap center"><div class="kicker">FAQ</div><h2>Questions</h2></div>
   <div class="wrap faq">
     <details><summary>Windows says "Windows protected your PC". Is it safe?</summary><p>The installer isn't code-signed yet, so SmartScreen doesn't recognise it. Click <b>More info</b>, then <b>Run anyway</b>. The source code is public on GitHub if you'd like to check it, or build it yourself.</p></details>
+    <details><summary>How do I update?</summary><p>Download the new installer and run it. It finds your existing install and offers <b>Update</b>, keeping your wallpapers and settings.</p></details>
     <details><summary>Do I need Wallpaper Engine?</summary><p>No. Videos, pictures, GIFs, web pages and Live2D models work on their own. Wallpaper Engine is only needed for its Workshop wallpapers and scenes, and once you've copied those into wallpaper frame they keep working without it.</p></details>
     <details><summary>Will it slow down my games?</summary><p>It pauses wallpapers when a fullscreen app or game is in front, and you can cap the frame rate or pick a lower quality preset in Settings.</p></details>
+    <details><summary>Do the widgets use much of my PC?</summary><p>No. A clock redraws once a minute, readings are taken only while a widget that shows them is visible, and widgets stop while a fullscreen app covers them or the PC is locked.</p></details>
     <details><summary>Where are my wallpapers kept?</summary><p>In a <b>wallpapers</b> folder next to the app. You can choose a different folder in Settings. Uninstalling keeps it unless you ask to remove it, and even then it goes to the Recycle Bin.</p></details>
     <details><summary>How do I uninstall it?</summary><p>Open <b>Settings &gt; Apps &gt; Installed apps</b>, find wallpaper frame and choose Uninstall.</p></details>
   </div>
