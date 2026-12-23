@@ -148,12 +148,30 @@ function fitWidget(el) {
     if (wide > room) Object.assign(ln.style, { fontSize: `${room / wide}em`, lineHeight: 1.15 * wide / room }); // the line stays as tall
   });
 }
-/** What a clock or date shows now. The clock box is sized for digits, so AM/PM is left out. */
+/** What a clock or date shows now: the app's own text in Windows' format, as on the desktop.
+ *  Until the first answer arrives, the browser's nearest guess (digits only, like the clock box). */
+let clock = null, asked = false;
 function nowText(kind) {
+  if (!asked) { asked = true; askClock(); setInterval(askClock, 2000); } // from the first widget drawn: the bridge exists by then
+  if (clock) return kind === 'date' ? clock.date : clock.time;
   if (kind === 'date') return new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
   return new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).formatToParts().filter((p) => p.type !== 'dayPeriod').map((p) => p.value).join('').trim();
 }
-setInterval(() => document.querySelectorAll('[data-now]').forEach((el) => { el.textContent = nowText(el.dataset.now); }), 2000);
+function askClock() {
+  const shown = document.querySelectorAll('[data-now]');
+  if (!shown.length && clock) return; // nothing to keep current
+  bridge.call({ op: 'clock' }).then((res) => {
+    if (res.kind !== 'clock') return;
+    clock = { time: res.time, date: res.date };
+    document.querySelectorAll('[data-now]').forEach((el) => {
+      if (el.textContent === nowText(el.dataset.now)) return;
+      el.textContent = nowText(el.dataset.now);
+      const box = el.closest('.w');
+      if (box) fitWidget(box);
+    });
+  });
+}
+
 /** The inside of a widget. Readings are samples; the inspector says so. */
 function widgetFace(w) {
   const line = (a, b) => h('div', { class: 'ln fit' }, h('span', {}, a), h('span', {}, b));

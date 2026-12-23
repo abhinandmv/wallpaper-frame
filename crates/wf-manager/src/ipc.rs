@@ -141,6 +141,9 @@ pub enum Request {
     /// The font families a widget can use. Answered by the manager itself with
     /// [`Response::Fonts`]; the page asks once, when a widget's settings first open.
     Fonts,
+    /// The time and date as the desktop clock and date widgets show them. Answered by the
+    /// manager itself with [`Response::Clock`], so the preview reads the same as the desktop.
+    Clock,
 }
 
 /// One change to a widget. `to` and `at` are pixels from the monitor's top left corner.
@@ -217,6 +220,8 @@ pub enum Response {
     WidgetLayout { widget: Option<Widget>, placed: Vec<PlacedWidget>, guides: Guides },
     /// Installed font families, sorted.
     Fonts { families: Vec<String> },
+    /// The time (digits only) and the date (weekday, day and month) in Windows' format.
+    Clock { time: String, date: String },
     Error { message: String },
 }
 

@@ -769,6 +769,7 @@ dependencies = [
  "webview2-com",
  "wf-library",
  "wf-settings",
+ "wf-system",
  "wf-web",
  "wf-widgets",
  "windows",

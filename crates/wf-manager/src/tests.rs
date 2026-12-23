@@ -89,6 +89,7 @@ fn every_request() -> Vec<Request> {
         Request::WidgetLayout { widgets: Vec::new(), change: Some(WidgetChange::Family { id: "w1".into(), family: "Bahnschrift".into() }) },
         Request::ArrangeWidgets { monitor: r"\\.\DISPLAY1".into() },
         Request::Fonts,
+        Request::Clock,
     ]
 }
 
@@ -145,6 +146,7 @@ fn page_shaped_requests_parse() {
             Request::WidgetLayout { widgets: Vec::new(), change: Some(WidgetChange::Weight { id: "w1".into(), weight: 700 }) }),
         (r#"{"seq":1,"req":{"op":"arrange_widgets","monitor":"A"}}"#, Request::ArrangeWidgets { monitor: "A".into() }),
         (r#"{"seq":1,"req":{"op":"fonts"}}"#, Request::Fonts),
+        (r#"{"seq":1,"req":{"op":"clock"}}"#, Request::Clock),
     ];
     for (text, want) in cases {
         assert_eq!(parse_incoming(text).unwrap().req, want, "{text}");

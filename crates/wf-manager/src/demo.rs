@@ -204,7 +204,7 @@ impl ManagerBackend for DemoBackend {
             | Request::WorkshopCopy { .. } => {
                 return Response::error("Workshop and online sources are not available in the demo");
             }
-            Request::Ready | Request::GetState | Request::PickPath { .. } | Request::WidgetLayout { .. } | Request::ArrangeWidgets { .. } | Request::Fonts => {}
+            Request::Ready | Request::GetState | Request::PickPath { .. } | Request::WidgetLayout { .. } | Request::ArrangeWidgets { .. } | Request::Fonts | Request::Clock => {}
         }
         self.state()
     }

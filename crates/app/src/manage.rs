@@ -167,7 +167,7 @@ pub fn plan(
         Request::WorkshopCopy { ids } => vec![Effect::CopyWorkshop(ids)],
         Request::ArrangeWidgets { monitor } => vec![Effect::ArrangeWidgets(monitor)],
         // Answered by the manager itself.
-        Request::Ready | Request::GetState | Request::PickPath { .. } | Request::WidgetLayout { .. } | Request::Fonts => Vec::new(),
+        Request::Ready | Request::GetState | Request::PickPath { .. } | Request::WidgetLayout { .. } | Request::Fonts | Request::Clock => Vec::new(),
     })
 }
 

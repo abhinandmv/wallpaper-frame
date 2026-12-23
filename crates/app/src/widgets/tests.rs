@@ -118,17 +118,6 @@ fn clocks_wake_right_at_the_minute() {
 }
 
 #[test]
-fn the_date_is_weekday_day_and_month_without_a_year() {
-    let part = |pattern| formatted(|buf| unsafe {
-        GetDateFormatEx(PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), None, pattern, Some(buf), PCWSTR::null())
-    });
-    let text = date_text();
-    assert!(text.starts_with(&part(w!("dddd"))) && text.contains(&part(w!("d"))), "{text}");
-    assert!(!text.contains(&part(w!("yyyy"))), "{text}");
-    assert!(!time_text().is_empty() && !time_text().contains(' '));
-}
-
-#[test]
 fn every_kind_draws_on_a_real_device_only_inside_its_surface() {
     let Ok(gpu) = Gpu::new(wf_quality::GpuPolicy::Auto) else { return eprintln!("no graphics device; skipped") };
     let pen = draw::Pen::new().unwrap();

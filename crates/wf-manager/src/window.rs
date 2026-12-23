@@ -327,6 +327,7 @@ impl Inner {
             Request::PickPath { pick } => Response::Path { path: pick_path(self.hwnd.get(), pick) },
             Request::WidgetLayout { widgets, change } => crate::widgets::layout(widgets, change, &monitors()),
             Request::Fonts => Response::Fonts { families: crate::fonts::installed() },
+            Request::Clock => Response::Clock { time: wf_system::clock::time_text(), date: wf_system::clock::date_text() },
             req => {
                 // A modal dialog inside the backend can pump messages and re-enter here.
                 let Ok(mut backend) = self.backend.try_borrow_mut() else {

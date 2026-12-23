@@ -1,5 +1,6 @@
-﻿//! Windows integration: start with Windows, global hotkeys, single instance, live readings.
+﻿//! Windows integration: start with Windows, global hotkeys, single instance, live readings, time and date text.
 
+pub mod clock;
 pub mod hotkeys;
 pub mod single_instance;
 pub mod startup;

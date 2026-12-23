@@ -6,12 +6,8 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Globalization::{
-    ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SMONTHDAY, TIME_NOSECONDS, TIME_NOTIMEMARKER,
-};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
-use windows::core::{PCWSTR, w};
 use wf_media::{MediaWatcher, NowPlaying, Playback};
 use wf_pause::Verdict;
 use wf_system::stats::{Battery, Readings, Sampler, Want};
@@ -216,8 +212,8 @@ impl Widgets {
         }
         self.look_again = false;
         if self.next_clock.is_some_and(|t| t <= now) {
-            self.values.time = time_text();
-            self.values.date = date_text();
+            self.values.time = wf_system::clock::time_text();
+            self.values.date = wf_system::clock::date_text();
             // shortcut: changing the PC's time or regional format shows within a minute; handle
             // WM_TIMECHANGE and WM_SETTINGCHANGE if that bothers anyone.
             self.next_clock = Some(now + until_next_minute(SystemTime::now()));
@@ -398,34 +394,6 @@ fn spectrum_bars(levels: &[f32]) -> Vec<f32> {
 fn until_next_minute(now: SystemTime) -> Duration {
     let t = now.duration_since(UNIX_EPOCH).unwrap_or_default();
     Duration::from_secs(wf_widgets::next_clock_wake(t.as_secs())) - Duration::from_nanos(t.subsec_nanos().into())
-}
-
-/// Text from one of Windows' formatting functions, which return its length with the final NUL.
-fn formatted(format: impl FnOnce(&mut [u16]) -> i32) -> String {
-    let mut buf = [0u16; 128];
-    let n = format(&mut buf);
-    String::from_utf16_lossy(&buf[..(n - 1).max(0) as usize])
-}
-
-/// The time the way Windows shows it for this user, digits only: the box has no room for AM / PM.
-fn time_text() -> String {
-    let flags = TIME_NOSECONDS | TIME_NOTIMEMARKER;
-    // SAFETY: formats the current local time into a local buffer.
-    formatted(|buf| unsafe { GetTimeFormatEx(PCWSTR::null(), flags, None, PCWSTR::null(), Some(buf)) })
-}
-
-/// Today's weekday, then day and month in this user's order. There is no room for the year.
-fn date_text() -> String {
-    // The pattern `DATE_MONTHDAY` stands for: GetDateFormatEx itself refuses that flag.
-    let mut month_day = [0u16; 80];
-    // SAFETY: reads a pattern into a local buffer, which stays terminated when nothing is written.
-    unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_SMONTHDAY, Some(&mut month_day)) };
-    let date = |pattern: PCWSTR| {
-        let none = ENUM_DATE_FORMATS_FLAGS(0);
-        // SAFETY: formats today's date into a local buffer; `pattern` is terminated and outlives the call.
-        formatted(|buf| unsafe { GetDateFormatEx(PCWSTR::null(), none, None, pattern, Some(buf), PCWSTR::null()) })
-    };
-    format!("{} {}", date(w!("dddd")), date(PCWSTR(month_day.as_ptr())))
 }
 
 #[cfg(test)]

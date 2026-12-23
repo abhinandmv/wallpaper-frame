@@ -32,5 +32,6 @@ windows = { workspace = true, features = [
 ] }
 wf-library = { path = "../wf-library" }
 wf-settings = { path = "../wf-settings" }
+wf-system = { path = "../wf-system" }
 wf-web = { path = "../wf-web" }
 wf-widgets = { path = "../wf-widgets" }
