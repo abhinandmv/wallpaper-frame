@@ -570,7 +570,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "wallpaper-frame"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde_json",
  "wf-appwall",
@@ -683,21 +683,21 @@ dependencies = [
 
 [[package]]
 name = "wf-appwall"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "wf-audio"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "wf-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde_json",
  "wf-library",
@@ -711,11 +711,11 @@ dependencies = [
 
 [[package]]
 name = "wf-fit"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "wf-images"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "windows",
  "windows-core",
@@ -723,7 +723,7 @@ dependencies = [
 
 [[package]]
 name = "wf-import"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "miniz_oxide",
  "serde_json",
@@ -733,7 +733,7 @@ dependencies = [
 
 [[package]]
 name = "wf-installer"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "wf-system",
  "wf-update",
@@ -742,7 +742,7 @@ dependencies = [
 
 [[package]]
 name = "wf-library"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -751,7 +751,7 @@ dependencies = [
 
 [[package]]
 name = "wf-live2d"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -762,7 +762,7 @@ dependencies = [
 
 [[package]]
 name = "wf-manager"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -778,14 +778,14 @@ dependencies = [
 
 [[package]]
 name = "wf-media"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "wf-particles"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde_json",
  "wf-pkg",
@@ -794,18 +794,18 @@ dependencies = [
 
 [[package]]
 name = "wf-pause"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "wf-pkg"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "wf-puppet"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "wf-pkg",
  "wf-scene",
@@ -813,7 +813,7 @@ dependencies = [
 
 [[package]]
 name = "wf-quality"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "wf-settings",
  "windows",
@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "wf-release"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "miniz_oxide",
  "wf-import",
@@ -831,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "wf-render"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde_json",
  "wf-library",
@@ -847,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "wf-scene"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "wf-script"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "rquickjs",
  "serde",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "wf-settings"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "wf-shader"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde_json",
  "windows",
@@ -882,14 +882,14 @@ dependencies = [
 
 [[package]]
 name = "wf-system"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "wf-update"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "ed25519-dalek",
  "miniz_oxide",
@@ -902,7 +902,7 @@ dependencies = [
 
 [[package]]
 name = "wf-web"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde_json",
  "webview2-com",
@@ -912,7 +912,7 @@ dependencies = [
 
 [[package]]
 name = "wf-widgets"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "wf-fit",
  "wf-settings",
@@ -920,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "wf-worker"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -929,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "wf-workshop"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
