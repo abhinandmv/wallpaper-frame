@@ -86,7 +86,9 @@ fn every_request() -> Vec<Request> {
         Request::WorkshopCopy { ids: vec!["123".into()] },
         Request::WidgetLayout { widgets: vec![wf_widgets::new_widget(wf_settings::WidgetKind::Clock, "A", [])], change: None },
         Request::WidgetLayout { widgets: Vec::new(), change: Some(WidgetChange::Add { kind: wf_settings::WidgetKind::NowPlaying, monitor: "A".into(), at: Some((5, 6)) }) },
+        Request::WidgetLayout { widgets: Vec::new(), change: Some(WidgetChange::Family { id: "w1".into(), family: "Bahnschrift".into() }) },
         Request::ArrangeWidgets { monitor: r"\\.\DISPLAY1".into() },
+        Request::Fonts,
     ]
 }
 
@@ -139,7 +141,10 @@ fn page_shaped_requests_parse() {
             Request::WidgetLayout { widgets: Vec::new(), change: Some(WidgetChange::Resize { id: "w1".into(), left: true, top: false, to: (3, -4), snap: true }) }),
         (r#"{"seq":1,"req":{"op":"widget_layout","widgets":[],"change":{"do":"place","id":"w1","x":12.5}}}"#,
             Request::WidgetLayout { widgets: Vec::new(), change: Some(WidgetChange::Place { id: "w1".into(), x: Some(12.5), y: None, width: None, height: None }) }),
+        (r#"{"seq":1,"req":{"op":"widget_layout","widgets":[],"change":{"do":"weight","id":"w1","weight":700}}}"#,
+            Request::WidgetLayout { widgets: Vec::new(), change: Some(WidgetChange::Weight { id: "w1".into(), weight: 700 }) }),
         (r#"{"seq":1,"req":{"op":"arrange_widgets","monitor":"A"}}"#, Request::ArrangeWidgets { monitor: "A".into() }),
+        (r#"{"seq":1,"req":{"op":"fonts"}}"#, Request::Fonts),
     ];
     for (text, want) in cases {
         assert_eq!(parse_incoming(text).unwrap().req, want, "{text}");
@@ -174,9 +179,10 @@ fn every_response_and_event_round_trips_through_json() {
         Response::Path { path: None },
         Response::WidgetLayout {
             widget: Some(wf_widgets::new_widget(wf_settings::WidgetKind::Date, "A", [])),
-            placed: vec![PlacedWidget { id: "w1".into(), monitor: "A".into(), x: 1, y: 2, width: 3, height: 4, font_px: 5.5 }],
+            placed: vec![PlacedWidget { id: "w1".into(), monitor: "A".into(), x: 1, y: 2, width: 3, height: 4, font_px: 5.5, weight: 300, title_weight: 500 }],
             guides: Guides { x: vec![32], y: Vec::new() },
         },
+        Response::Fonts { families: vec!["Arial".into(), "Segoe UI".into()] },
         Response::error("nope"),
     ];
     for res in responses {

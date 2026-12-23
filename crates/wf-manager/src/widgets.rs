@@ -2,7 +2,9 @@
 //! keeps or saves anything; the page stores the result with its other settings.
 
 use wf_settings::{MAX_WIDGETS, Settings, Widget};
-use wf_widgets::{Area, Corner, Guide, Rect, Size, anchor, drag_corner, drag_move, font_px, monitor_for, new_widget, resolve, set_font_size};
+use wf_widgets::{
+    Area, Corner, Guide, Line, Rect, Size, anchor, drag_corner, drag_move, font_px, font_weight, monitor_for, new_widget, resolve, set_font_size,
+};
 
 use crate::ipc::{Guides, MonitorInfo, PlacedWidget, Response, WidgetChange};
 
@@ -22,6 +24,8 @@ pub fn place(widgets: &[Widget], monitors: &[MonitorInfo]) -> Vec<PlacedWidget> 
                 width: r.width,
                 height: r.height,
                 font_px: font_px(w, r, &area),
+                weight: font_weight(w, Line::Body),
+                title_weight: font_weight(w, Line::Title),
             })
         })
         .collect()
@@ -104,6 +108,8 @@ fn apply(widgets: &mut Vec<Widget>, change: WidgetChange, monitors: &[MonitorInf
             resize_to(w, to.rect, &area);
         }
         WidgetChange::Font { size, .. } => set_font_size(w, size),
+        WidgetChange::Family { family, .. } => w.font_family = family,
+        WidgetChange::Weight { weight, .. } => w.font_weight = weight,
         WidgetChange::Place { x, y, width, height, .. } => {
             let min = w.kind.min_size(w.font_size);
             let px = |units: Option<f32>, now: i32| units.map_or(now, |u| (u * scale(monitor)).round() as i32);
@@ -262,6 +268,20 @@ mod tests {
         let change = WidgetChange::Resize { id: "w1".into(), left: false, top: false, to: (960, p.y), snap: false };
         let (_, q, _) = run(&[huge], change);
         assert!(q.width < p.width && q.font_px < p.font_px, "{q:?}");
+    }
+
+    #[test]
+    fn a_font_and_weight_change_the_text_and_nothing_else() {
+        let (w, p) = add(&[], WidgetKind::NowPlaying, "A", None);
+        assert_eq!((w.font_family.as_str(), w.font_weight, p.weight, p.title_weight), ("", 0, 400, 600), "as before fonts could be chosen");
+        assert_eq!(add(&[], WidgetKind::Clock, "A", None).1.weight, 300);
+        let (named, q, _) = run(&[w], WidgetChange::Family { id: "w1".into(), family: "  Not\u{7} Installed ".into() });
+        assert_eq!((named.font_family.as_str(), &q), ("Not Installed", &p), "kept as typed, tidied");
+        let (bold, q, _) = run(&[named], WidgetChange::Weight { id: "w1".into(), weight: 760 });
+        assert_eq!((bold.font_family.as_str(), bold.font_weight, q.weight, q.title_weight), ("Not Installed", 800, 800, 900));
+        assert_eq!(PlacedWidget { weight: 400, title_weight: 600, ..q }, p, "the box stays");
+        let (plain, q, _) = run(&[bold], WidgetChange::Weight { id: "w1".into(), weight: 0 });
+        assert_eq!((plain.font_weight, q), (0, p));
     }
 
     #[test]

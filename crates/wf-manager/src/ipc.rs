@@ -138,6 +138,9 @@ pub enum Request {
     ArrangeWidgets {
         monitor: String,
     },
+    /// The font families a widget can use. Answered by the manager itself with
+    /// [`Response::Fonts`]; the page asks once, when a widget's settings first open.
+    Fonts,
 }
 
 /// One change to a widget. `to` and `at` are pixels from the monitor's top left corner.
@@ -157,6 +160,10 @@ pub enum WidgetChange {
     Resize { id: String, left: bool, top: bool, to: (i32, i32), snap: bool },
     /// Font size in 96-dpi units; the box scales along.
     Font { id: String, size: f32 },
+    /// Font family; empty for the app's own.
+    Family { id: String, family: String },
+    /// Font weight, 100 to 900; 0 for the kind's own.
+    Weight { id: String, weight: u16 },
     /// Typed left, top, width or height, in 96-dpi units.
     Place {
         id: String,
@@ -180,6 +187,8 @@ impl WidgetChange {
             WidgetChange::Move { id, .. }
             | WidgetChange::Resize { id, .. }
             | WidgetChange::Font { id, .. }
+            | WidgetChange::Family { id, .. }
+            | WidgetChange::Weight { id, .. }
             | WidgetChange::Place { id, .. }
             | WidgetChange::Monitor { id, .. } => id,
         }
@@ -206,6 +215,8 @@ pub enum Response {
     Path { path: Option<String> },
     /// `widget` is the changed or new one as it should be stored.
     WidgetLayout { widget: Option<Widget>, placed: Vec<PlacedWidget>, guides: Guides },
+    /// Installed font families, sorted.
+    Fonts { families: Vec<String> },
     Error { message: String },
 }
 
@@ -230,6 +241,9 @@ pub struct PlacedWidget {
     pub width: i32,
     pub height: i32,
     pub font_px: f32,
+    /// Font weight (100 to 900) of its text, and of a title in it.
+    pub weight: u16,
+    pub title_weight: u16,
 }
 
 /// Lines a dragged widget snapped to: vertical ones at `x`, horizontal ones at `y`.

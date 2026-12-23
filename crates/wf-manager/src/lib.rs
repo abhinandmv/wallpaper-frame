@@ -9,9 +9,11 @@
 //! - [`serve`]: the page's private origin (embedded files, thumbnails).
 //! - [`thumbs`]: thumbnails from previews, images and video frames.
 //! - [`widgets`]: where desktop widgets are drawn, and dragging them.
+//! - [`fonts`]: the font families a widget can use.
 //! - [`demo`]: an in-memory backend over a folder, for trying the window out.
 
 pub mod demo;
+pub mod fonts;
 pub mod guard;
 pub mod ipc;
 pub mod palette;

@@ -9,6 +9,10 @@ const WIDGETS = {
   battery: ['Battery', '82%'], now_playing: ['Now playing', '♪'], visualizer: ['Visualizer', '▂▆▃▇'],
 };
 const widgetName = (w) => WIDGETS[w.kind][0];
+/** Font weight as stored → its name; 0 is the widget's own. */
+const WEIGHTS = [['0', 'Default'], ['100', 'Thin'], ['200', 'Extra light'], ['300', 'Light'], ['400', 'Regular'], ['500', 'Medium'], ['600', 'Semibold'], ['700', 'Bold'], ['800', 'Extra bold'], ['900', 'Black']];
+/** `family` as a CSS font-family, ending in the app's own font, which also stands in for one this PC doesn't have. */
+const cssFamily = (family) => (family ? `${JSON.stringify(family)}, var(--display)` : '');
 const widgetById = (id) => ui.state.settings.widgets.find((w) => w.id === id);
 const placeOf = (id) => ui.state.placed.find((p) => p.id === id);
 /** The widgets drawn on monitor `m`, hidden ones included. */
@@ -126,9 +130,23 @@ function widgetBox(m, w) {
 function styleWidget(el, w, p) {
   const u = (px) => `calc(var(--u) * ${px})`;
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(w.color.slice(i, i + 2), 16));
-  Object.assign(el.style, { left: u(p.x), top: u(p.y), width: u(p.width), height: u(p.height), fontSize: u(p.font_px), color: w.color, textAlign: w.anchor_x });
+  Object.assign(el.style, { left: u(p.x), top: u(p.y), width: u(p.width), height: u(p.height), fontSize: u(p.font_px), color: w.color, textAlign: w.anchor_x,
+    fontFamily: cssFamily(w.font_family), fontWeight: p.weight });
   el.style.setProperty('--halo', 0.3 * r + 0.59 * g + 0.11 * b > 128 ? '0, 0, 0' : '255, 255, 255');
+  el.style.setProperty('--title', p.title_weight);
   el.querySelector('.in').style.opacity = w.opacity;
+  queueMicrotask(() => fitWidget(el)); // once it is on the page: a new one is put there right after this
+}
+/** Makes every line that is wider than the box smaller, as the app does on the desktop. */
+function fitWidget(el) {
+  const room = el.getBoundingClientRect().width, range = document.createRange();
+  if (!room) return;
+  el.querySelectorAll('.fit').forEach((ln) => {
+    ln.style.fontSize = ln.style.lineHeight = '';
+    let wide = (ln.childNodes.length - 1) * 0.4 * parseFloat(getComputedStyle(ln).fontSize); // the least room between a label and its value
+    for (const part of ln.childNodes) { range.selectNodeContents(part); wide += range.getBoundingClientRect().width; }
+    if (wide > room) Object.assign(ln.style, { fontSize: `${room / wide}em`, lineHeight: 1.15 * wide / room }); // the line stays as tall
+  });
 }
 /** What a clock or date shows now. The clock box is sized for digits, so AM/PM is left out. */
 function nowText(kind) {
@@ -138,13 +156,13 @@ function nowText(kind) {
 setInterval(() => document.querySelectorAll('[data-now]').forEach((el) => { el.textContent = nowText(el.dataset.now); }), 2000);
 /** The inside of a widget. Readings are samples; the inspector says so. */
 function widgetFace(w) {
-  const line = (a, b) => h('div', { class: 'ln' }, h('span', {}, a), h('span', {}, b));
+  const line = (a, b) => h('div', { class: 'ln fit' }, h('span', {}, a), h('span', {}, b));
   const bar = (pct) => h('div', { class: 'br' }, h('i', { style: `width:${pct}%` }));
   switch (w.kind) {
-    case 'clock': case 'date': return h('div', { class: w.kind, 'data-now': w.kind }, nowText(w.kind));
+    case 'clock': case 'date': return h('div', { class: `${w.kind} fit`, 'data-now': w.kind }, nowText(w.kind));
     case 'system': return [line('CPU', '14%'), bar(14), line('Memory', '46%'), bar(46)];
     case 'network': return [line('Down', '12.4 MB/s'), line('Up', '0.8 MB/s')];
-    case 'battery': return ui.state.has_battery ? [line('Battery', '82%'), bar(82)] : 'No battery';
+    case 'battery': return ui.state.has_battery ? [line('Battery', '82%'), bar(82)] : h('div', { class: 'fit' }, 'No battery');
     case 'now_playing': return [h('div', { class: 'song' }, 'Evening Drive'), h('em', {}, 'The Sample Band'), bar(38)];
     default: return h('div', { class: `viz${ui.state.paused ? '' : ' sway'}` }, Array.from({ length: 48 }, (_, i) =>
       h('i', { style: `height:${Math.round(14 + 80 * Math.abs(Math.sin(i * 0.55 + 1) * Math.sin(i * 0.21 + 2)) * (1 - i / 90))}%;animation-delay:${-(i * 7 % 20) / 10}s` })));
@@ -204,6 +222,36 @@ function widgetList(m) {
     iconBtn('x', `Remove ${widgetName(w)}`, () => removeWidget(w)))),
   list.length ? null : h('p', { class: 'm' }, 'None yet. Drag one up from the row below the screen.'));
 }
+/** Installed font families; asked for once, when a widget's settings first open. */
+let fonts = null;
+function fontPicker(w) {
+  if (!fonts) {
+    fonts = [];
+    bridge.call({ op: 'fonts' }).then((res) => { if (res.kind === 'fonts') { fonts = res.families; refresh(); } });
+  }
+  // A font from another PC stays in the list, and is drawn with the app's own until it is installed.
+  const missing = w.font_family && fonts.length && !fonts.includes(w.font_family) ? [[w.font_family, `${w.font_family} (not installed)`]] : [];
+  // Keeping a font rebuilds this list, which would end typing a name to jump to it. So a pick is only
+  // shown at first, and kept once the typing has stopped or the list is left.
+  let chosen = null, wait = 0;
+  const keep = () => {
+    clearTimeout(wait);
+    const family = chosen;
+    chosen = null;
+    if (family !== null) changeWidget(() => ({ do: 'family', id: w.id, family }));
+  };
+  const pick = select([['', 'Default'], ...missing, ...fonts.map((f) => [f, f])], w.font_family, (v) => {
+    chosen = v;
+    pick.style.fontFamily = cssFamily(v);
+    tryWidget({ do: 'family', id: w.id, family: v });
+    clearTimeout(wait);
+    wait = setTimeout(keep, 1100);
+  }, 'Font');
+  pick.addEventListener('blur', keep);
+  for (const o of pick.options) o.style.fontFamily = cssFamily(o.value);
+  pick.style.fontFamily = cssFamily(w.font_family);
+  return pick;
+}
 function widgetInspector(m, w) {
   const p = placeOf(w.id), unit = unitPx(m);
   const set = (key, v) => edit((st) => { st.widgets.find((x) => x.id === w.id)[key] = v; });
@@ -226,6 +274,9 @@ function widgetInspector(m, w) {
         (v) => { ui.monitor = v; changeWidget(() => ({ do: 'monitor', id: w.id, monitor: v })); }, 'Monitor')),
       w.kind === 'visualizer' ? null : row('Font size', null, live((v) => tryWidget({ do: 'font', id: w.id, size: Number(v) }),
         slider('Font size', { min: 12, max: 240, step: 1, value: Math.round(w.font_size) }, (v) => `${v} px`, (v) => changeWidget(() => ({ do: 'font', id: w.id, size: v }))))),
+      w.kind === 'visualizer' ? null : row('Font', null, fontPicker(w)),
+      w.kind === 'visualizer' ? null : row('Boldness', null, select(WEIGHTS, String(w.font_weight),
+        (v) => changeWidget(() => ({ do: 'weight', id: w.id, weight: Number(v) })), 'Boldness')),
       row('Colour', null, live((v, el) => styleWidget(el, { ...w, color: v }, p), h('input', { type: 'color', 'aria-label': 'Colour', value: w.color, onChange: (e) => set('color', e.target.value) }))),
       row('Opacity', null, live((v, el) => styleWidget(el, { ...w, opacity: v / 100 }, p), slider('Opacity', { min: 20, max: 100, step: 1, value: opacity }, pct, (v) => set('opacity', v / 100)))),
       row('Position', null, num('Left', 'x'), num('Top', 'y')),

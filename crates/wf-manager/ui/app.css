@@ -172,10 +172,11 @@ main { flex: 1 1 0; min-height: 0; overflow: auto; }
 .w > .in { text-shadow: 0 calc(var(--u) * 1) calc(var(--u) * 2) rgba(var(--halo), .65), 0 0 calc(var(--u) * 10) rgba(var(--halo), .45), 0 0 calc(var(--u) * 28) rgba(var(--halo), .35); }
 .w:hover { outline: 1px dashed rgba(255, 255, 255, .8); outline-offset: 3px; }
 .w.sel, .w:focus-visible { outline: 2px solid #fff; outline-offset: 3px; box-shadow: 0 0 0 3px rgba(0, 0, 0, .3), 0 0 0 7px rgba(0, 0, 0, .55); border-radius: 1px; }
-.w .clock { font-weight: 300; letter-spacing: -.02em; }
-.w .song { font-weight: 600; }
+.w .clock { letter-spacing: -.02em; }
+.w .song { font-weight: var(--title); }
 .w em { display: block; font-style: normal; font-size: .8em; opacity: .85; }
-.w .ln { display: flex; justify-content: space-between; gap: 1em; }
+.w .song, .w em { overflow: clip; overflow-clip-margin: 3em; text-overflow: ellipsis; } /* cut off like on the desktop, but not the halo; container units don't work here */
+.w .ln { display: flex; justify-content: space-between; }
 .w .br { height: .16em; margin: .18em 0 .42em; border-radius: 1em; overflow: hidden; background: color-mix(in srgb, currentColor 30%, transparent); box-shadow: 0 0 calc(var(--u) * 8) rgba(var(--halo), .4); }
 .w .br:last-child { margin-bottom: 0; } .w em + .br { margin-top: .5em; }
 .w .br i { display: block; height: 100%; border-radius: 1em; background: currentColor; }
