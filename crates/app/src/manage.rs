@@ -10,6 +10,7 @@ use wf_library::{Item, Kind, Manifest, Setting};
 use wf_manager::Request;
 use wf_manager::ipc::{NoticeLevel, RemoteItem, RemotePage, RemoteQuery, WallpaperInfo};
 use wf_settings::Settings;
+use wf_system::stats::Battery;
 use wf_workshop::{
     CommonsSet, NasaQuery, PicturePage, WallhavenQuery, WikimediaQuery, WorkshopPage, WorkshopQuery, WorkshopSort,
 };
@@ -23,6 +24,8 @@ pub enum Effect {
     Save,
     Rescan,
     Wallpaper { path: String, key: String },
+    /// Next wallpaper on this monitor (`None`: all of them).
+    Next(Option<String>),
     /// Move to the Recycle Bin, then forget the id's favourite and property values.
     Recycle { path: PathBuf, id: String },
     /// Live update for the page showing `entry`: `{ key: { value } }`.
@@ -46,6 +49,8 @@ pub enum Effect {
     OpenDir(PathBuf),
     /// Open [`store_url`] for the current Steam state.
     OpenSteamStore,
+    /// Arrange this monitor's widgets on the real desktop.
+    ArrangeWidgets(String),
     CheckUpdates,
     InstallUpdate,
 }
@@ -70,6 +75,7 @@ pub fn plan(
             let path = playable(find(&id)?)?;
             vec![Effect::Wallpaper { path, key: monitor.unwrap_or_else(|| ALL_SCREENS.into()) }]
         }
+        Request::NextWallpaper { monitor } => vec![Effect::Next(monitor)],
         Request::SetFavourite { id, on } => {
             s.favourites.retain(|f| *f != id);
             if on {
@@ -159,7 +165,9 @@ pub fn plan(
         Request::CancelDownload { key } => vec![Effect::Cancel(key)],
         Request::WorkshopCopy { ids } if ids.is_empty() => return Err("Choose Workshop wallpapers to copy first.".into()),
         Request::WorkshopCopy { ids } => vec![Effect::CopyWorkshop(ids)],
-        Request::Ready | Request::GetState | Request::PickPath { .. } => Vec::new(),
+        Request::ArrangeWidgets { monitor } => vec![Effect::ArrangeWidgets(monitor)],
+        // Answered by the manager itself.
+        Request::Ready | Request::GetState | Request::PickPath { .. } | Request::WidgetLayout { .. } => Vec::new(),
     })
 }
 
@@ -217,6 +225,16 @@ pub fn shown_fill(s: &Settings, monitors: &[String], shown: &[Option<String>]) -
         .collect()
 }
 
+/// What each monitor shows right now, as the page names it: library ids, else the path.
+pub fn shown_ids(monitors: &[String], shown: &[Option<String>], items: &[Item]) -> BTreeMap<String, String> {
+    let id_of = |path: &str| {
+        let key = path_key(path);
+        let same = |i: &&Item| i.entry.as_ref().is_some_and(|e| path_key(&e.to_string_lossy()) == key);
+        items.iter().find(same).map_or_else(|| path.to_string(), |i| i.id.clone())
+    };
+    monitors.iter().zip(shown).filter_map(|(m, path)| Some((m.clone(), id_of(path.as_ref()?)))).collect()
+}
+
 /// The page's copy of the settings: library wallpapers named by id, monitors filled in.
 pub fn to_page(s: &Settings, items: &[Item], fill: &BTreeMap<String, String>) -> Settings {
     let ids: HashMap<String, &str> = items
@@ -259,6 +277,11 @@ pub fn from_page(mut page: Settings, items: &[Item], fill: &BTreeMap<String, Str
     page.screens.retain(|_, sc| *sc != wf_settings::Screen::default());
     page.playlists.iter_mut().flat_map(|p| p.items.iter_mut()).for_each(to_path);
     page
+}
+
+/// Whether to offer the battery widget: always, unless Windows says there is no battery.
+pub fn has_battery(reading: Option<Battery>) -> bool {
+    reading != Some(Battery::Absent)
 }
 
 // ---- user properties ----
@@ -467,6 +490,17 @@ mod tests {
     }
 
     #[test]
+    fn the_page_sees_what_every_monitor_shows() {
+        let (d, items, _) = library("shown");
+        let sea = by_title(&items, "sea");
+        let path = sea.entry.as_ref().unwrap().to_string_lossy().to_uppercase();
+        let monitors = ["A", "B", "C"].map(String::from);
+        let got = shown_ids(&monitors, &[Some(path), None, Some(r"D:\old.mp4".into())], &items);
+        assert_eq!(got, BTreeMap::from([("A".into(), sea.id.clone()), ("C".into(), r"D:\old.mp4".into())]));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn set_wallpaper_routes_to_a_monitor_or_everywhere() {
         let (d, items, managed) = library("route");
         let mut s = Settings::default();
@@ -617,6 +651,8 @@ mod tests {
         let add = Request::AddWallpapers { paths: vec![r"C:\a.mp4".into()] };
         assert_eq!(run(add, &mut s, &[], m).unwrap(), [Effect::AddWallpapers(vec![PathBuf::from(r"C:\a.mp4")])]);
         assert_eq!(run(Request::OpenSteamStore, &mut s, &[], m).unwrap(), [Effect::OpenSteamStore]);
+        assert_eq!(run(Request::NextWallpaper { monitor: Some("M".into()) }, &mut s, &[], m).unwrap(), [Effect::Next(Some("M".into()))]);
+        assert_eq!(run(Request::ArrangeWidgets { monitor: "M".into() }, &mut s, &[], m).unwrap(), [Effect::ArrangeWidgets("M".into())]);
         assert_eq!(run(Request::CheckUpdates, &mut s, &[], m).unwrap(), [Effect::CheckUpdates]);
         assert_eq!(run(Request::InstallUpdate, &mut s, &[], m).unwrap(), [Effect::InstallUpdate]);
         assert!(run(Request::WorkshopSubscribe { id: "../x".into() }, &mut s, &[], m).is_err());
@@ -629,6 +665,28 @@ mod tests {
         );
         let bad = RemoteQuery { source: "evil".into(), ..RemoteQuery::default() };
         assert!(run(Request::OnlineSearch { query: bad }, &mut s, &[], m).is_err());
+    }
+
+    #[test]
+    fn widgets_travel_with_the_settings() {
+        let w = wf_settings::Widget {
+            opacity: 0.5,
+            ..serde_json::from_value(json!({ "id": "w1", "kind": "clock", "monitor": "A", "x": 5 })).unwrap()
+        };
+        let mut s = Settings { widgets: vec![w], ..Settings::default() };
+        s.tidy();
+        let page = to_page(&s, &[], &BTreeMap::new());
+        assert_eq!(page.widgets, s.widgets);
+        let mut now = Settings::default();
+        run(Request::SaveSettings { settings: page }, &mut now, &[], Path::new("")).unwrap();
+        assert_eq!(now.widgets, s.widgets);
+    }
+
+    #[test]
+    fn the_battery_widget_is_offered_unless_there_is_no_battery() {
+        assert!(!has_battery(Some(Battery::Absent)));
+        assert!(has_battery(Some(Battery::Present { percent: 80, charging: false, plugged_in: true })));
+        assert!(has_battery(None), "unknown");
     }
 
     #[test]

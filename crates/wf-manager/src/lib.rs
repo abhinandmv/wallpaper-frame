@@ -8,6 +8,7 @@
 //! - [`guard`]: which paths may be deleted; thumbnail cache keys.
 //! - [`serve`]: the page's private origin (embedded files, thumbnails).
 //! - [`thumbs`]: thumbnails from previews, images and video frames.
+//! - [`widgets`]: where desktop widgets are drawn, and dragging them.
 //! - [`demo`]: an in-memory backend over a folder, for trying the window out.
 
 pub mod demo;
@@ -16,6 +17,7 @@ pub mod ipc;
 pub mod palette;
 pub mod serve;
 pub mod thumbs;
+pub mod widgets;
 mod window;
 
 pub use ipc::{Event, Request, Response, State};

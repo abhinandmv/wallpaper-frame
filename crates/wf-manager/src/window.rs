@@ -30,7 +30,7 @@ use windows::Win32::System::Com::{
     CoTaskMemFree,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SHCreateMemStream,
@@ -53,7 +53,8 @@ use crate::thumbs::{ThumbSource, not_found, source_for, thumbnail_reply};
 pub trait ManagerBackend {
     /// Everything the page shows.
     fn get_state(&mut self) -> State;
-    /// Carries out a request. `Ready`, `GetState` and `PickPath` never reach here.
+    /// Carries out a request. `Ready`, `GetState`, `PickPath` and `WidgetLayout`
+    /// never reach here.
     fn apply(&mut self, request: Request) -> Response;
 }
 
@@ -324,6 +325,7 @@ impl Inner {
                 }
             }
             Request::PickPath { pick } => Response::Path { path: pick_path(self.hwnd.get(), pick) },
+            Request::WidgetLayout { widgets, change } => crate::widgets::layout(widgets, change, &monitors()),
             req => {
                 // A modal dialog inside the backend can pump messages and re-enter here.
                 let Ok(mut backend) = self.backend.try_borrow_mut() else {
@@ -823,6 +825,9 @@ pub fn monitors() -> Vec<MonitorInfo> {
             let id = String::from_utf16_lossy(&info.szDevice[..len]);
             let number: String = id.chars().filter(char::is_ascii_digit).collect();
             let r = info.monitorInfo.rcMonitor;
+            let (mut dpi, mut dpi_y) = (96, 96);
+            // SAFETY: `mon` is the monitor being enumerated; on failure both stay 96.
+            let _ = unsafe { GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y) };
             list.push(MonitorInfo {
                 name: format!("Display {number}"),
                 id,
@@ -831,6 +836,8 @@ pub fn monitors() -> Vec<MonitorInfo> {
                 width: r.right - r.left,
                 height: r.bottom - r.top,
                 primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+                dpi,
+                reserved_bottom: r.bottom - info.monitorInfo.rcWork.bottom,
             });
         }
         true.into()

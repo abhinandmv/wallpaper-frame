@@ -55,6 +55,8 @@ fn every_request() -> Vec<Request> {
         Request::ScanLibrary,
         Request::SetWallpaper { id: "wf-1".into(), monitor: None },
         Request::SetWallpaper { id: "wf-1".into(), monitor: Some(r"\\.\DISPLAY2".into()) },
+        Request::NextWallpaper { monitor: None },
+        Request::NextWallpaper { monitor: Some(r"\\.\DISPLAY2".into()) },
         Request::SetFavourite { id: "wf-1".into(), on: true },
         Request::DeleteItem { id: "wf-1".into() },
         Request::SetProperty { id: "wf-1".into(), key: "rain".into(), value: json!(0.5) },
@@ -82,6 +84,9 @@ fn every_request() -> Vec<Request> {
         Request::OnlineDownload { source: "wallhaven".into(), id: "abc".into() },
         Request::CancelDownload { key: "wallhaven:abc".into() },
         Request::WorkshopCopy { ids: vec!["123".into()] },
+        Request::WidgetLayout { widgets: vec![wf_widgets::new_widget(wf_settings::WidgetKind::Clock, "A", [])], change: None },
+        Request::WidgetLayout { widgets: Vec::new(), change: Some(WidgetChange::Add { kind: wf_settings::WidgetKind::NowPlaying, monitor: "A".into(), at: Some((5, 6)) }) },
+        Request::ArrangeWidgets { monitor: r"\\.\DISPLAY1".into() },
     ]
 }
 
@@ -106,6 +111,7 @@ fn sample_state() -> State {
             ..WallpaperInfo::default()
         }],
         monitors: vec![MonitorInfo { id: r"\\.\DISPLAY1".into(), name: "Display 1".into(), width: 1920, height: 1080, primary: true, ..MonitorInfo::default() }],
+        shown: [(r"\\.\DISPLAY1".to_string(), "wf-1".to_string())].into(),
         favourites: vec!["wf-1".into()],
         hotkeys: vec![HotkeyInfo { action: "Pause".into(), keys: "Ctrl+Alt+P".into() }],
         ..State::default()
@@ -129,6 +135,11 @@ fn page_shaped_requests_parse() {
         (r#"{"seq":1,"req":{"op":"set_wallpaper","id":"x","monitor":null}}"#, Request::SetWallpaper { id: "x".into(), monitor: None }),
         (r#"{"seq":1,"req":{"op":"pick_path","pick":"exe"}}"#, Request::PickPath { pick: PickKind::Exe }),
         (r#"{"seq":1,"req":{"op":"workshop_search","query":{"text":"cyberpunk"}}}"#, Request::WorkshopSearch { query: RemoteQuery { text: "cyberpunk".into(), ..RemoteQuery::default() } }),
+        (r#"{"seq":1,"req":{"op":"widget_layout","widgets":[],"change":{"do":"resize","id":"w1","left":true,"top":false,"to":[3,-4],"snap":true}}}"#,
+            Request::WidgetLayout { widgets: Vec::new(), change: Some(WidgetChange::Resize { id: "w1".into(), left: true, top: false, to: (3, -4), snap: true }) }),
+        (r#"{"seq":1,"req":{"op":"widget_layout","widgets":[],"change":{"do":"place","id":"w1","x":12.5}}}"#,
+            Request::WidgetLayout { widgets: Vec::new(), change: Some(WidgetChange::Place { id: "w1".into(), x: Some(12.5), y: None, width: None, height: None }) }),
+        (r#"{"seq":1,"req":{"op":"arrange_widgets","monitor":"A"}}"#, Request::ArrangeWidgets { monitor: "A".into() }),
     ];
     for (text, want) in cases {
         assert_eq!(parse_incoming(text).unwrap().req, want, "{text}");
@@ -161,6 +172,11 @@ fn every_response_and_event_round_trips_through_json() {
         Response::State { state: Box::new(sample_state()) },
         Response::Path { path: Some(r"C:\a.exe".into()) },
         Response::Path { path: None },
+        Response::WidgetLayout {
+            widget: Some(wf_widgets::new_widget(wf_settings::WidgetKind::Date, "A", [])),
+            placed: vec![PlacedWidget { id: "w1".into(), monitor: "A".into(), x: 1, y: 2, width: 3, height: 4, font_px: 5.5 }],
+            guides: Guides { x: vec![32], y: Vec::new() },
+        },
         Response::error("nope"),
     ];
     for res in responses {
@@ -384,6 +400,13 @@ fn serves_ui_assets_with_mime_types_and_blocks_traversal() {
         assert_eq!(r.status, 200, "{path}");
         assert_eq!(r.header("Content-Type"), Some(mime), "{path}");
         assert!(!r.body.is_empty());
+    }
+    // Every script and style the page asks for is embedded.
+    let page = include_str!("../ui/index.html");
+    let files: Vec<&str> = page.split(['"']).filter(|s| s.ends_with(".js") || s.ends_with(".css")).collect();
+    assert!(files.len() >= 2, "{files:?}");
+    for file in files {
+        assert_eq!(serve(&format!("{base}/{file}"), &empty, &tmp).status, 200, "{file}");
     }
     assert_eq!(route(base), route(&format!("{base}/index.html")));
     for bad in ["/..%2f..%2fCargo.toml", "/thumb/..%2fsecret", "/thumb/a%5cb", "/%2e%2e/x", "/thumb/c:x", "/thumb/.hidden", "/thumb/"] {

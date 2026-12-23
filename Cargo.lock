@@ -770,6 +770,7 @@ dependencies = [
  "wf-library",
  "wf-settings",
  "wf-web",
+ "wf-widgets",
  "windows",
  "windows-core",
 ]

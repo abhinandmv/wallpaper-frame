@@ -122,6 +122,25 @@ fn manager_window_answers_the_page_and_frees_webview2_on_close() {
     // Mutations round-trip; the page sees the new state.
     let res = probe(&m, &format!("wf.call({{op:'set_wallpaper', id:'{id}', monitor:'TEST'}}).then(r => window.__probe = r)"));
     assert_eq!(res["state"]["settings"]["screens"]["TEST"]["wallpaper"], id.as_str(), "{res}");
+    // The Desktop page previews it, and Next moves on from it.
+    let res = probe(&m, "ui.monitor = ui.state.monitors[0].id; const m0 = ui.monitor; wf.call({op:'next_wallpaper', monitor: m0}).then(r => { ui.state = r.state; go('desktop'); window.__probe = [r.state.shown[m0], document.querySelector('.insp h2').textContent, !!document.getElementById('widget-tray'), !!document.getElementById('widget-list'), !!document.getElementById('widget-layer')] })");
+    assert_eq!(res[0], items[0]["id"], "{res}");
+    assert_eq!(res[1], items[0]["title"], "{res}");
+    assert_eq!((&res[2], &res[3], &res[4]), (&Value::Bool(true), &Value::Bool(true), &Value::Bool(true)));
+    // A widget added from the tray and nudged with the keyboard is laid out by the app and saved.
+    let res = probe(&m, "(async () => { document.querySelector('[data-key=add-visualizer]').click(); await changes; const id = ui.widget, a = {...placeOf(id)}; widgetEl(id).dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', shiftKey: true, bubbles: true})); await changes; await save(); const b = placeOf(id), unit = unitPx(currentMonitor()); window.__probe = [ui.state.settings.widgets.map(w => w.kind), b.x - a.x === Math.round(10 * unit), b.y === a.y && b.width === a.width, document.querySelector('.insp h2').textContent, document.querySelectorAll('.w.sel .hd').length]; })()");
+    assert_eq!(res, serde_json::json!([["visualizer"], true, true, "Visualizer", 4]));
+    let res = probe(&m, "wf.call({op:'widget_layout', widgets: ui.state.settings.widgets, change: {do: 'move', id: ui.widget, to: [3, 300], snap: true}}).then(r => window.__probe = r)");
+    assert_eq!((&res["placed"][0]["x"], &res["guides"]["x"]), (&Value::from(0), &serde_json::json!([0])), "{res}");
+    // The window takes its colours from that wallpaper's picture.
+    let res = probe(&m, "const t0 = Date.now(), wait = setInterval(() => { const h = hues.get(ui.state.shown[m0]); if (h !== undefined || Date.now() - t0 > 8000) { clearInterval(wait); window.__probe = [h ?? 'none', document.documentElement.style.getPropertyValue('--h'), document.documentElement.style.getPropertyValue('--bg')]; } }, 50)");
+    assert!(res[0].is_number() && res[1].as_str() == Some(&*res[0].to_string()) && res[2] == "", "{res}");
+    // Every page builds without an error and names all of its controls.
+    let res = probe(&m, "window.__probe = Object.keys(PAGES).flatMap(p => { go(p); return [...document.querySelectorAll('button, input, select')].filter(e => !(e.getAttribute('aria-label') || e.textContent.trim())).map(e => p + ': ' + e.outerHTML) })");
+    assert_eq!(res, serde_json::json!([]));
+    // Taking something away can be undone.
+    let res = probe(&m, "go('playlists'); edit(st => { st.playlists = [{name:'Calm', items:[], interval_secs:60, shuffle:false}]; }); document.querySelector('[aria-label=\"Delete Calm\"]').click(); const gone = ui.state.settings.playlists.length; document.querySelector('.toast button').click(); save().then(() => window.__probe = [gone, ui.state.settings.playlists.map(p => p.name)])");
+    assert_eq!(res, serde_json::json!([0, ["Calm"]]));
     let res = probe(&m, "wf.call({op:'launch_missiles'}).then(r => window.__probe = r)");
     assert_eq!(res["kind"], "error", "{res}");
     // Paths to add come only from real dropped files, never from the page's own text.
@@ -132,13 +151,13 @@ fn manager_window_answers_the_page_and_frees_webview2_on_close() {
     assert!(res.as_str().unwrap().contains("Wallpaper folder") && res.as_str().unwrap().contains(&*managed.to_string_lossy()), "{res}");
     let res = probe(&m, "ui.page = 'library'; render(); window.__probe = !!document.querySelector('[data-key=add-wallpapers]')");
     assert_eq!(res, true);
-    // The Workshop page says why it's empty, in both views.
+    // Discover says why it's empty, in both views.
     for (steam, view, want) in [
         ("no_steam", "installed", "Steam isn't installed"),
         ("no_wallpaper_engine", "browse", "Wallpaper Engine isn't installed"),
         ("no_items", "installed", "No Workshop wallpapers yet"),
     ] {
-        let script = format!("ui.state.steam = '{steam}'; ui.page = 'workshop'; ui.workshop.view = '{view}'; render(); window.__probe = document.getElementById('main').textContent");
+        let script = format!("ui.state.steam = '{steam}'; ui.page = 'discover'; ui.discover = '{view}'; render(); window.__probe = document.getElementById('main').textContent");
         let res = probe(&m, &script);
         assert!(res.as_str().unwrap().contains(want), "{steam}: {res}");
     }
@@ -161,13 +180,13 @@ fn manager_window_answers_the_page_and_frees_webview2_on_close() {
     assert!(res.as_str().unwrap().contains("2 wallpapers"), "a new uncopied wallpaper brings it back: {res}");
     probe(&m, &format!("if (window.__saved === null) localStorage.removeItem('wf.copyBannerHidden'); else localStorage.setItem('wf.copyBannerHidden', window.__saved); ui.state.workshop = {ws}; render(); window.__probe = 1"));
     // Choose… opens Installed filtered to what isn't copied; every installed item is listed.
-    let res = probe(&m, "[...document.querySelectorAll('[data-key=copy-banner] button')].find(b => b.textContent === 'Choose…').click(); window.__probe = [ui.page, ui.workshop.filter, [...document.querySelectorAll('.grid .card .title')].map(t => t.textContent), document.getElementById('main').textContent]");
-    assert_eq!(res[0], "workshop");
+    let res = probe(&m, "[...document.querySelectorAll('[data-key=copy-banner] button')].find(b => b.textContent === 'Choose…').click(); window.__probe = [ui.page + '/' + ui.discover, ui.workshop.filter, [...document.querySelectorAll('.wall .card .title')].map(t => t.textContent), document.getElementById('main').textContent]");
+    assert_eq!(res[0], "discover/installed");
     assert_eq!(res[1], "not");
     assert_eq!(res[2], serde_json::json!(["Old", "Sun"]));
     let text = res[3].as_str().unwrap();
     assert!(text.contains("All (3)") && text.contains("Copied (1)") && text.contains("Not copied (2)") && text.contains("Copy all (1)"), "{text}");
-    let res = probe(&m, "ui.workshop.filter = 'copied'; render(); window.__probe = [...document.querySelectorAll('.grid .card')].map(c => c.textContent)");
+    let res = probe(&m, "ui.workshop.filter = 'copied'; render(); window.__probe = [...document.querySelectorAll('.wall .card')].map(c => c.textContent)");
     assert!(res.as_array().unwrap().len() == 1 && res[0].as_str().unwrap().contains("Rain") && res[0].as_str().unwrap().contains("Copied"), "{res}");
     // Choosing cards fills "Copy selected"; the demo refuses the copy and the page recovers.
     let res = probe(&m, "ui.workshop.filter = 'all'; render(); document.querySelector('.card .pick input').click(); window.__probe = document.querySelector('[data-key=copy-selected]').textContent");

@@ -77,6 +77,7 @@ impl DemoBackend {
         let mut me = DemoBackend {
             state: State {
                 monitors: monitors(),
+                has_battery: true,
                 library_folder: managed.to_string_lossy().into_owned(),
                 hotkeys: vec![
                     HotkeyInfo { action: "Pause / resume".into(), keys: "Ctrl+Alt+P".into() },
@@ -102,8 +103,14 @@ impl DemoBackend {
         self.state.items.iter_mut().find(|i| i.id == id)
     }
 
+    fn show(&mut self, monitor: String, id: String) {
+        self.state.settings.screen_mut(&monitor).wallpaper = Some(id.clone());
+        self.state.shown.insert(monitor, id);
+    }
+
     fn state(&self) -> Response {
-        Response::State { state: Box::new(self.state.clone()) }
+        let placed = crate::widgets::place(&self.state.settings.widgets, &self.state.monitors);
+        Response::State { state: Box::new(State { placed, ..self.state.clone() }) }
     }
 }
 
@@ -122,7 +129,16 @@ impl ManagerBackend for DemoBackend {
                     None => self.state.monitors.iter().map(|m| m.id.clone()).collect(),
                 };
                 for m in targets {
-                    self.state.settings.screen_mut(&m).wallpaper = Some(id.clone());
+                    self.show(m, id.clone());
+                }
+            }
+            Request::NextWallpaper { monitor } => {
+                let targets: Vec<String> = self.state.monitors.iter().map(|m| m.id.clone()).filter(|m| monitor.as_ref().is_none_or(|x| x == m)).collect();
+                for m in targets {
+                    let at = self.state.items.iter().position(|i| Some(&i.id) == self.state.shown.get(&m)).map_or(0, |i| i + 1);
+                    if let Some(next) = self.state.items.iter().cycle().nth(at) {
+                        self.show(m, next.id.clone());
+                    }
                 }
             }
             Request::SetFavourite { id, on } => {
@@ -188,7 +204,7 @@ impl ManagerBackend for DemoBackend {
             | Request::WorkshopCopy { .. } => {
                 return Response::error("Workshop and online sources are not available in the demo");
             }
-            Request::Ready | Request::GetState | Request::PickPath { .. } => {}
+            Request::Ready | Request::GetState | Request::PickPath { .. } | Request::WidgetLayout { .. } | Request::ArrangeWidgets { .. } => {}
         }
         self.state()
     }

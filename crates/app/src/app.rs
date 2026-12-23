@@ -346,6 +346,7 @@ impl App {
         }
         if !self.all_paused() && self.playlists.tick(&mut self.rng, now, false) {
             self.refresh();
+            self.publish(); // the open window shows what each monitor has
         }
         if let Some(rx) = &self.library_scan
             && let Ok(found) = rx.try_recv()
@@ -412,8 +413,22 @@ impl App {
             self.refresh();
             return;
         }
+        self.next_in_library(self.pick_target());
+    }
+
+    /// Next on one monitor: its playlist's next item, else the next Library item just there.
+    pub(crate) fn next_on(&mut self, monitor: &str) {
+        let has_own = self.settings.screens.get(monitor).is_some_and(|s| s.wallpaper.is_some());
+        let mut keys = [monitor, ALL_SCREENS].into_iter().take(if has_own { 1 } else { 2 });
+        if keys.any(|k| self.playlists.skip(k, &mut self.rng, Instant::now())) {
+            self.refresh();
+        } else {
+            self.next_in_library(monitor.to_string());
+        }
+    }
+
+    fn next_in_library(&mut self, key: String) {
         let Some(lib) = self.library.as_ref().filter(|l| !l.is_empty()) else { return };
-        let key = self.pick_target();
         let i = self.monitors.iter().position(|m| m.id == key).unwrap_or(0);
         let current = self.shown.get(i).cloned().flatten();
         let at = lib.iter().position(|e| Some(&e.path) == current.as_ref()).map_or(0, |at| (at + 1) % lib.len());
@@ -434,7 +449,11 @@ impl App {
     /// Handles one queued command; false means "exit".
     pub fn handle(&mut self, cmd: Cmd) -> bool {
         match cmd {
-            Cmd::Menu => return self.menu(),
+            Cmd::Menu => {
+                let running = self.menu();
+                self.publish();
+                return running;
+            }
             Cmd::Manager => self.open_manager(),
             // Copied into the wallpaper folder, then shown.
             Cmd::Choose => self.add_wallpapers(Vec::new(), true),
@@ -442,9 +461,14 @@ impl App {
                 tray::add_icon(self.tray); // Explorer restarted: our tray icon is gone too
                 self.reattach();
             }
-            Cmd::Hotkey(Shortcut::Pause) => self.toggle_pause(),
-            Cmd::Hotkey(Shortcut::Mute) => self.toggle_mute(),
-            Cmd::Hotkey(Shortcut::Skip) => self.next(),
+            Cmd::Hotkey(key) => {
+                match key {
+                    Shortcut::Pause => self.toggle_pause(),
+                    Shortcut::Mute => self.toggle_mute(),
+                    Shortcut::Skip => self.next(),
+                }
+                self.publish(); // the open window's Pause and Mute buttons follow
+            }
             Cmd::Locked(on) => {
                 self.locked = on;
                 self.next_probe = Instant::now();
