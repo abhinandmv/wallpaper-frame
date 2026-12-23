@@ -450,6 +450,18 @@ fn wallpaper_folder_defaults_round_trips_and_ignores_old_library_folders() {
 }
 
 #[test]
+fn starter_wallpapers_flag_is_off_in_old_files_and_round_trips() {
+    let tmp = TempDir::new("starter");
+    let path = tmp.0.join("settings.json");
+    fs::write(&path, r#"{ "speed": 1.25 }"#).unwrap();
+    let mut s = load(&path).settings;
+    assert!(!s.starter_wallpapers_added);
+    s.starter_wallpapers_added = true;
+    save(&s, &path).unwrap();
+    assert!(load(&path).settings.starter_wallpapers_added);
+}
+
+#[test]
 fn quality_mode_and_gpu_policy_default_round_trip_and_tolerate_bad_values() {
     let tmp = TempDir::new("quality");
     let path = tmp.0.join("settings.json");

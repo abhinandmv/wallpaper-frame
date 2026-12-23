@@ -253,6 +253,9 @@ pub struct Settings {
     /// User property values per wallpaper id: `{ id: { key: value } }`, as project.json stores them.
     #[serde(deserialize_with = "or_default")]
     pub property_values: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+    /// The wallpapers that come with the app were put into the wallpaper folder (done once).
+    #[serde(deserialize_with = "or_default")]
+    pub starter_wallpapers_added: bool,
 }
 
 impl Default for Settings {
@@ -280,6 +283,7 @@ impl Default for Settings {
             library_folders: Vec::new(),
             favourites: Vec::new(),
             property_values: BTreeMap::new(),
+            starter_wallpapers_added: false,
         }
     }
 }

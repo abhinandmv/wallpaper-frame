@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Koi pond</title>
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #0a3b44; }
+.stage { --u: calc(max(100vw, 100vh * 16 / 9) / 2560); position: absolute; left: 50%; top: 50%;
+  width: calc(2560 * var(--u)); height: calc(1440 * var(--u)); margin: calc(-720 * var(--u)) 0 0 calc(-1280 * var(--u)); overflow: hidden; }
+.stage * { position: absolute; }
+.stage svg { display: block; overflow: visible; }
+.stage svg * { position: static; }
+.full { left: 0; top: 0; width: 100%; height: 100%; }
+.lap { width: 0; height: 0; animation: lap linear infinite; will-change: transform; transform: rotate(var(--from)); }
+.lap.back { animation-direction: reverse; }
+.body { left: calc(-200 * var(--u)); top: calc(-80 * var(--u)); width: calc(350 * var(--u)); height: calc(160 * var(--u)); }
+.tail { left: calc(-300 * var(--u)); top: calc(-75 * var(--u)); width: calc(120 * var(--u)); height: calc(150 * var(--u)); transform-origin: 100% 50%; animation: sway 3s ease-in-out infinite alternate; will-change: transform; }
+@keyframes lap { from { transform: rotate(var(--from)); } to { transform: rotate(calc(var(--from) + 360deg)); } }
+@keyframes sway { from { transform: rotate(-9deg); } to { transform: rotate(9deg); } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="stage" aria-hidden="true">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2560 1440" class="full">
+<defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#0f5a5c" stop-opacity="1"/><stop offset="1" stop-color="#0a3b44" stop-opacity="1"/></linearGradient></defs><path fill="url(#sky)" d="M0 0h2560v1440H0z"/>
+
+</svg>
+<div class="lap" style="left:calc(1150 * var(--u));top:calc(800 * var(--u));animation-duration:130s;--from:25deg">
+<div class="fish" style="top:calc(-470 * var(--u));transform:scale(1,1)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="-300 -75 120 150" class="tail" style="animation-delay:0s">
+<path fill="#ff7446" d="M-180 0L-290-70Q-250 0-290 70z"/>
+
+</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-200 -80 350 160" class="body">
+<path fill="#ff7446" d="M-80-30Q-60-84-20-72L10-30zM-80 30Q-60 84-20 72L10 30z" opacity=".65"/>
+<path fill="#ff7446" d="M-190 0Q-60-85 90-34Q142 0 90 34Q-60 85-190 0z"/>
+<path fill="#fff4ea" d="M-60-46Q0-58 40-46Q10 0 40 46Q0 58-60 46Q-30 0-60-46z"/>
+<circle cx="98" cy="-16" r="5" fill="#2b1a14"/>
+<circle cx="98" cy="16" r="5" fill="#2b1a14"/>
+
+</svg>
+</div></div>
+<div class="lap back" style="left:calc(1620 * var(--u));top:calc(640 * var(--u));animation-duration:165s;--from:90deg">
+<div class="fish" style="top:calc(-520 * var(--u));transform:scale(-1.15,1.15)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="-300 -75 120 150" class="tail" style="animation-delay:-1s">
+<path fill="#ff7446" d="M-180 0L-290-70Q-250 0-290 70z"/>
+
+</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-200 -80 350 160" class="body">
+<path fill="#ff7446" d="M-80-30Q-60-84-20-72L10-30zM-80 30Q-60 84-20 72L10 30z" opacity=".65"/>
+<path fill="#fff4ea" d="M-190 0Q-60-85 90-34Q142 0 90 34Q-60 85-190 0z"/>
+<path fill="#ff7446" d="M-60-46Q0-58 40-46Q10 0 40 46Q0 58-60 46Q-30 0-60-46z"/>
+<circle cx="98" cy="-16" r="5" fill="#2b1a14"/>
+<circle cx="98" cy="16" r="5" fill="#2b1a14"/>
+
+</svg>
+</div></div>
+<div class="lap" style="left:calc(760 * var(--u));top:calc(560 * var(--u));animation-duration:115s;--from:150deg">
+<div class="fish" style="top:calc(-330 * var(--u));transform:scale(0.8,0.8)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="-300 -75 120 150" class="tail" style="animation-delay:-2s">
+<path fill="#ff7446" d="M-180 0L-290-70Q-250 0-290 70z"/>
+
+</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-200 -80 350 160" class="body">
+<path fill="#ff7446" d="M-80-30Q-60-84-20-72L10-30zM-80 30Q-60 84-20 72L10 30z" opacity=".65"/>
+<path fill="#ff7446" d="M-190 0Q-60-85 90-34Q142 0 90 34Q-60 85-190 0z"/>
+<path fill="#fff4ea" d="M-60-46Q0-58 40-46Q10 0 40 46Q0 58-60 46Q-30 0-60-46z"/>
+<circle cx="98" cy="-16" r="5" fill="#2b1a14"/>
+<circle cx="98" cy="16" r="5" fill="#2b1a14"/>
+
+</svg>
+</div></div>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2560 1440" class="full">
+<g transform="translate(0 1097) rotate(227)"><path fill="#07303a" d="M9 14L151 -14.4A142 142 0 1 1 122.6 -71.2z" opacity=".35"/>
+<path fill="#5fae72" d="M0 0L142 -28.4A144.8 144.8 0 1 1 113.6 -85.2z"/>
+</g><g transform="translate(1531 1422) rotate(95)"><path fill="#07303a" d="M9 14L93 -2.8A84 84 0 1 1 76.2 -36.4z" opacity=".35"/>
+<path fill="#4f9d68" d="M0 0L84 -16.8A85.7 85.7 0 1 1 67.2 -50.4z"/>
+</g><g transform="translate(1858 176) rotate(33)"><path fill="#07303a" d="M9 14L80 -0.2A71 71 0 1 1 65.8 -28.6z" opacity=".35"/>
+<path fill="#5fae72" d="M0 0L71 -14.2A72.4 72.4 0 1 1 56.8 -42.6z"/>
+</g><g transform="translate(132 581) rotate(152)"><path fill="#07303a" d="M9 14L141 -12.4A132 132 0 1 1 114.6 -65.2z" opacity=".35"/>
+<path fill="#5fae72" d="M0 0L132 -26.4A134.6 134.6 0 1 1 105.6 -79.2z"/>
+</g><g transform="translate(1380 1108) rotate(335)"><path fill="#07303a" d="M9 14L75 0.8A66 66 0 1 1 61.8 -25.6z" opacity=".35"/>
+<path fill="#4f9d68" d="M0 0L66 -13.2A67.3 67.3 0 1 1 52.8 -39.6z"/>
+</g><g transform="translate(1884 1044) rotate(2)"><path fill="#07303a" d="M9 14L80 -0.2A71 71 0 1 1 65.8 -28.6z" opacity=".35"/>
+<path fill="#4f9d68" d="M0 0L71 -14.2A72.4 72.4 0 1 1 56.8 -42.6z"/>
+</g><g transform="translate(2551 659) rotate(102)"><path fill="#07303a" d="M9 14L153 -14.8A144 144 0 1 1 124.2 -72.4z" opacity=".35"/>
+<path fill="#4f9d68" d="M0 0L144 -28.8A146.9 146.9 0 1 1 115.2 -86.4z"/>
+</g><g transform="translate(2078 967) rotate(228)"><path fill="#07303a" d="M9 14L86 -1.4A77 77 0 1 1 70.6 -32.2z" opacity=".35"/>
+<path fill="#5fae72" d="M0 0L77 -15.4A78.5 78.5 0 1 1 61.6 -46.2z"/>
+</g><g transform="translate(676 833) rotate(59)"><path fill="#07303a" d="M9 14L138 -11.8A129 129 0 1 1 112.2 -63.4z" opacity=".35"/>
+<path fill="#5fae72" d="M0 0L129 -25.8A131.6 131.6 0 1 1 103.2 -77.4z"/>
+</g><g transform="translate(82 1430) rotate(196)"><path fill="#07303a" d="M9 14L142 -12.6A133 133 0 1 1 115.4 -65.8z" opacity=".35"/>
+<path fill="#5fae72" d="M0 0L133 -26.6A135.7 135.7 0 1 1 106.4 -79.8z"/>
+</g><g transform="translate(555 1225) rotate(97)"><path fill="#07303a" d="M9 14L77 0.4A68 68 0 1 1 63.4 -26.8z" opacity=".35"/>
+<path fill="#4f9d68" d="M0 0L68 -13.6A69.4 69.4 0 1 1 54.4 -40.8z"/>
+</g><g transform="translate(1841 537) rotate(325)"><path fill="#07303a" d="M9 14L124 -9A115 115 0 1 1 101 -55z" opacity=".35"/>
+<path fill="#4f9d68" d="M0 0L115 -23A117.3 117.3 0 1 1 92 -69z"/>
+</g><g transform="translate(1404 741) rotate(294)"><path fill="#07303a" d="M9 14L75 0.8A66 66 0 1 1 61.8 -25.6z" opacity=".35"/>
+<path fill="#5fae72" d="M0 0L66 -13.2A67.3 67.3 0 1 1 52.8 -39.6z"/>
+</g><g transform="translate(319 1084) rotate(18)"><path fill="#07303a" d="M9 14L141 -12.4A132 132 0 1 1 114.6 -65.2z" opacity=".35"/>
+<path fill="#4f9d68" d="M0 0L132 -26.4A134.6 134.6 0 1 1 105.6 -79.2z"/>
+</g><g transform="translate(446 553) rotate(119)"><path fill="#07303a" d="M9 14L129 -10A120 120 0 1 1 105 -58z" opacity=".35"/>
+<path fill="#5fae72" d="M0 0L120 -24A122.4 122.4 0 1 1 96 -72z"/>
+</g><g transform="translate(596 317) rotate(84)"><path fill="#07303a" d="M9 14L112 -6.6A103 103 0 1 1 91.4 -47.8z" opacity=".35"/>
+<path fill="#4f9d68" d="M0 0L103 -20.6A105.1 105.1 0 1 1 82.4 -61.8z"/>
+</g><g transform="translate(1689 1291) rotate(133)"><path fill="#07303a" d="M9 14L110 -6.2A101 101 0 1 1 89.8 -46.6z" opacity=".35"/>
+<path fill="#4f9d68" d="M0 0L101 -20.2A103 103 0 1 1 80.8 -60.6z"/>
+</g><g transform="translate(1058 1102) rotate(241)"><path fill="#07303a" d="M9 14L131 -10.4A122 122 0 1 1 106.6 -59.2z" opacity=".35"/>
+<path fill="#4f9d68" d="M0 0L122 -24.4A124.4 124.4 0 1 1 97.6 -73.2z"/>
+</g><g transform="translate(1197 12) rotate(327)"><path fill="#07303a" d="M9 14L139 -12A130 130 0 1 1 113 -64z" opacity=".35"/>
+<path fill="#4f9d68" d="M0 0L130 -26A132.6 132.6 0 1 1 104 -78z"/>
+</g><g transform="translate(2319 1002) rotate(287)"><path fill="#07303a" d="M9 14L72 1.4A63 63 0 1 1 59.4 -23.8z" opacity=".35"/>
+<path fill="#4f9d68" d="M0 0L63 -12.6A64.3 64.3 0 1 1 50.4 -37.8z"/>
+</g><g transform="translate(1604 998) rotate(110)"><path fill="#07303a" d="M9 14L83 -0.8A74 74 0 1 1 68.2 -30.4z" opacity=".35"/>
+<path fill="#5fae72" d="M0 0L74 -14.8A75.5 75.5 0 1 1 59.2 -44.4z"/>
+</g><g transform="translate(2208 424) rotate(268)"><path fill="#07303a" d="M9 14L93 -2.8A84 84 0 1 1 76.2 -36.4z" opacity=".35"/>
+<path fill="#5fae72" d="M0 0L84 -16.8A85.7 85.7 0 1 1 67.2 -50.4z"/>
+</g><g transform="translate(1655 280) rotate(77)"><path fill="#07303a" d="M9 14L135 -11.2A126 126 0 1 1 109.8 -61.6z" opacity=".35"/>
+<path fill="#4f9d68" d="M0 0L126 -25.2A128.5 128.5 0 1 1 100.8 -75.6z"/>
+</g><g transform="translate(523 7) rotate(96)"><path fill="#07303a" d="M9 14L85 -1.2A76 76 0 1 1 69.8 -31.6z" opacity=".35"/>
+<path fill="#4f9d68" d="M0 0L76 -15.2A77.5 77.5 0 1 1 60.8 -45.6z"/>
+</g><g transform="translate(132 581)"><path fill="#ffd9d2" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(0)"/>
+<path fill="#ffffff" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(45)"/>
+<path fill="#ffd9d2" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(90)"/>
+<path fill="#ffffff" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(135)"/>
+<path fill="#ffd9d2" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(180)"/>
+<path fill="#ffffff" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(225)"/>
+<path fill="#ffd9d2" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(270)"/>
+<path fill="#ffffff" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(315)"/>
+<circle cx="0" cy="0" r="12" fill="#f7c65b"/>
+</g><g transform="translate(1841 537)"><path fill="#ffd9d2" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(0)"/>
+<path fill="#ffffff" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(45)"/>
+<path fill="#ffd9d2" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(90)"/>
+<path fill="#ffffff" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(135)"/>
+<path fill="#ffd9d2" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(180)"/>
+<path fill="#ffffff" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(225)"/>
+<path fill="#ffd9d2" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(270)"/>
+<path fill="#ffffff" d="M0 0Q22-26 0-58Q-22-26 0 0z" transform="rotate(315)"/>
+<circle cx="0" cy="0" r="12" fill="#f7c65b"/>
+</g>
+</svg>
+</div>
+</body>
+</html>

@@ -84,6 +84,8 @@ and settings**; even then the wallpapers go to the Recycle Bin, not straight awa
 - Updating from an older version moves an existing `Pictures\wallpaper frame` folder into the
   new one once, and your settings (the current wallpaper, favourites, per-wallpaper speed and
   options) follow.
+- Twelve original wallpapers (nine pictures and three gently moving web pages) are added once, in
+  `Starter`. They are yours to delete; they don't come back.
 - **Delete** moves an item to the Recycle Bin and only works inside the wallpaper folder.
 - The Library updates on its own; it only shows a message when something couldn't be read.
 
@@ -231,7 +233,7 @@ success, 1 the command ran but failed, 2 bad arguments.
 
 | Path | Contents |
 | --- | --- |
-| `<app folder>\wallpapers` | The wallpaper folder (default; change it in Settings): your added files, unpacked archives, `Workshop\<id>` copies and online `Downloads`. The only place the manager deletes from (to the Recycle Bin). |
+| `<app folder>\wallpapers` | The wallpaper folder (default; change it in Settings): your added files, unpacked archives, `Workshop\<id>` copies, online `Downloads` and the `Starter` wallpapers. The only place the manager deletes from (to the Recycle Bin). |
 | `<app folder>\we-assets` | Private copy of Wallpaper Engine's shared assets, made with your first Workshop copy |
 | `%APPDATA%\wallpaper-frame\settings.json` | All settings. Safe to edit while the app is closed; unknown or out-of-range values fall back to defaults. |
 | `%APPDATA%\wallpaper-frame\approved-apps.json` | Programs you allowed to run as wallpapers |
@@ -243,7 +245,7 @@ success, 1 the command ran but failed, 2 bad arguments.
 
 `settings.json` also holds per-monitor choices (`screens`, keyed by `\\.\DISPLAY1`… or `*`),
 `playlists`, `app_rules`, `sound_tweaks`, `speed_tweaks`, `library_folder`, `favourites`,
-`property_values`, `quality_mode` and `gpu_policy`.
+`property_values`, `quality_mode`, `gpu_policy` and `starter_wallpapers_added`.
 
 ## Performance
 
@@ -321,6 +323,13 @@ cargo build --release -p wallpaper-frame
 ```
 
 A build run from `target\release` keeps its wallpaper folder in `target\release\wallpapers`.
+
+### Starter wallpapers
+
+`assets/starter` holds the wallpapers that come with the app, all drawn in code by
+`assets/starter/make.mjs`. After changing the script, run `node assets/starter/make.mjs`: it
+rewrites the SVGs, the web pages and their `project.json`, and renders the PNGs with headless
+Microsoft Edge (set `EDGE` if it isn't in its usual place). The app embeds the PNGs and pages.
 
 ### Tests and lints
 
