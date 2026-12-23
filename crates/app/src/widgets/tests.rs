@@ -47,22 +47,22 @@ fn only_hidden_monitors_stop_widgets_and_a_paused_wallpaper_the_visualizer() {
 #[test]
 fn values_show_only_once_known_and_survive_a_missing_reading() {
     let mut v = Values::default();
-    assert_eq!([WidgetKind::System, WidgetKind::Network, WidgetKind::Battery].map(|k| v.content(k)), [None, None, None]);
-    assert_eq!(v.content(WidgetKind::Visualizer), Some(Content::Visualizer { bars: vec![0; BARS] }));
+    assert_eq!([WidgetKind::System, WidgetKind::Network, WidgetKind::Battery].map(|k| v.content(k, HourFormat::System)), [None, None, None]);
+    assert_eq!(v.content(WidgetKind::Visualizer, HourFormat::System), Some(Content::Visualizer { bars: vec![0; BARS] }));
 
     let memory = Some(Memory { percent: 46, used_bytes: 1, total_bytes: 2 });
     v.readings = newer(Readings { memory, ..Readings::default() }, v.readings);
-    assert_eq!(v.content(WidgetKind::System), None, "no CPU reading yet");
+    assert_eq!(v.content(WidgetKind::System, HourFormat::System), None, "no CPU reading yet");
     v.readings = newer(Readings { cpu: Some(13.6), memory, ..Readings::default() }, v.readings);
     v.readings = newer(Readings { memory, ..Readings::default() }, v.readings);
-    assert_eq!(v.content(WidgetKind::System), Some(Content::System { cpu_pct: 14, mem_pct: 46 }));
+    assert_eq!(v.content(WidgetKind::System, HourFormat::System), Some(Content::System { cpu_pct: 14, mem_pct: 46 }));
 
     v.readings.network = Some(Network { download: 13_002_342.0, upload: 838_861.0 });
-    assert_eq!(v.content(WidgetKind::Network), Some(Content::Network { down: "12.4 MB/s".into(), up: "820 KB/s".into() }));
+    assert_eq!(v.content(WidgetKind::Network, HourFormat::System), Some(Content::Network { down: "12.4 MB/s".into(), up: "820 KB/s".into() }));
     v.readings.battery = Some(Battery::Absent);
-    assert_eq!(v.content(WidgetKind::Battery), Some(Content::NoBattery));
+    assert_eq!(v.content(WidgetKind::Battery, HourFormat::System), Some(Content::NoBattery));
     v.readings.battery = Some(Battery::Present { percent: 82, charging: true, plugged_in: true });
-    assert_eq!(v.content(WidgetKind::Battery), Some(Content::Battery { pct: 82, charging: true }));
+    assert_eq!(v.content(WidgetKind::Battery, HourFormat::System), Some(Content::Battery { pct: 82, charging: true }));
 }
 
 #[test]

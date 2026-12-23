@@ -220,8 +220,9 @@ pub enum Response {
     WidgetLayout { widget: Option<Widget>, placed: Vec<PlacedWidget>, guides: Guides },
     /// Installed font families, sorted.
     Fonts { families: Vec<String> },
-    /// The time (digits only) and the date (weekday, day and month) in Windows' format.
-    Clock { time: String, date: String },
+    /// The time (digits only: as Windows is set up, 12-hour and 24-hour) and the date (weekday,
+    /// day and month) in Windows' format.
+    Clock { time: String, time_12: String, time_24: String, date: String },
     Error { message: String },
 }
 

@@ -94,6 +94,30 @@ pub enum AnchorY {
     Bottom,
 }
 
+/// How a clock widget writes the hour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HourFormat {
+    /// As Windows is set up for this user.
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "12")]
+    H12,
+    #[serde(rename = "24")]
+    H24,
+}
+
+impl HourFormat {
+    /// `Some(true)` for 24-hour, `Some(false)` for 12-hour, `None` to follow Windows.
+    pub fn hour24(self) -> Option<bool> {
+        match self {
+            Self::System => None,
+            Self::H12 => Some(false),
+            Self::H24 => Some(true),
+        }
+    }
+}
+
 /// One widget on the desktop. Lengths are in 96-dpi units.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Widget {
@@ -129,6 +153,9 @@ pub struct Widget {
     /// 100 (thin) to 900 (black) in hundreds; 0 means [`WidgetKind::default_font_weight`].
     #[serde(default, deserialize_with = "weight")]
     pub font_weight: u16,
+    /// 12-hour or 24-hour time; only a clock uses it.
+    #[serde(default, deserialize_with = "crate::or_default")]
+    pub hour_format: HourFormat,
     /// `#rrggbb`, lower case.
     #[serde(default)]
     pub color: String,

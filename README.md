@@ -141,8 +141,9 @@ and settings**; even then the wallpapers go to the Recycle Bin, not straight awa
 - Each widget has its own monitor, size, colour and opacity, and can be switched off without
   removing it. The layout is the same whatever wallpaper is showing and is kept across restarts.
   A widget whose monitor is unplugged moves to the main one until it is back.
-- The clock and date follow your Windows time and date format. On a PC without a battery the
-  Battery widget isn't offered.
+- The clock and date follow your Windows time and date format, on the desktop and in the
+  preview alike. Each clock can also be set to **12-hour** or **24-hour** time on its own; it
+  shows digits only, without AM or PM. On a PC without a battery the Battery widget isn't offered.
 - They are light: a widget is redrawn only when what it shows changes, and readings, audio
   capture and now-playing are only running while a visible widget needs them. With no widgets,
   nothing extra runs.

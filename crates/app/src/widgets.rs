@@ -11,7 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 use wf_media::{MediaWatcher, NowPlaying, Playback};
 use wf_pause::Verdict;
 use wf_system::stats::{Battery, Readings, Sampler, Want};
-use wf_widgets::{Area, Conditions, Content, Line, Needs, Rect, Size, Widget, WidgetKind};
+use wf_widgets::{Area, Conditions, Content, HourFormat, Line, Needs, Rect, Size, Widget, WidgetKind};
 
 use crate::desktop;
 use crate::gpu::{Gpu, Overlay, OverlayRoot};
@@ -66,7 +66,8 @@ impl Drop for Window {
 /// Latest values, shared by every widget that shows them.
 #[derive(Default)]
 struct Values {
-    time: String,
+    /// The time as Windows writes it, in 12-hour and in 24-hour form.
+    time: [String; 3],
     date: String,
     readings: Readings,
     bars: Vec<u8>,
@@ -212,7 +213,7 @@ impl Widgets {
         }
         self.look_again = false;
         if self.next_clock.is_some_and(|t| t <= now) {
-            self.values.time = wf_system::clock::time_text();
+            self.values.time = [HourFormat::System, HourFormat::H12, HourFormat::H24].map(|h| wf_system::clock::time_text(h.hour24()));
             self.values.date = wf_system::clock::date_text();
             // shortcut: changing the PC's time or regional format shows within a minute; handle
             // WM_TIMECHANGE and WM_SETTINGCHANGE if that bothers anyone.
@@ -234,7 +235,7 @@ impl Widgets {
             let kind = item.widget.kind;
             // A visualizer added while the wallpaper is paused still shows its flat bars.
             if item.runs || (item.content.is_none() && kind == WidgetKind::Visualizer) {
-                let fresh = if kind == WidgetKind::NowPlaying { song.clone() } else { self.values.content(kind) };
+                let fresh = if kind == WidgetKind::NowPlaying { song.clone() } else { self.values.content(kind, item.widget.hour_format) };
                 if fresh.is_some() && fresh != item.content {
                     item.content = fresh;
                     item.drawn = false;
@@ -347,9 +348,9 @@ fn newer(got: Readings, before: Readings) -> Readings {
 
 impl Values {
     /// What a `kind` widget shows; `None` while that isn't known yet.
-    fn content(&self, kind: WidgetKind) -> Option<Content> {
+    fn content(&self, kind: WidgetKind, hours: HourFormat) -> Option<Content> {
         Some(match kind {
-            WidgetKind::Clock => Content::Clock { text: self.time.clone() },
+            WidgetKind::Clock => Content::Clock { text: self.time[hours as usize].clone() },
             WidgetKind::Date => Content::Date { text: self.date.clone() },
             WidgetKind::System => Content::System {
                 cpu_pct: wf_widgets::percent(self.readings.cpu?),

@@ -553,6 +553,7 @@ fn widgets_round_trip_with_the_agreed_json_names() {
             font_size: 33.3,
             font_family: "Bahnschrift".into(),
             font_weight: 700,
+            hour_format: HourFormat::H12,
             color: "#12abef".into(),
             opacity: 0.7,
         })
@@ -565,7 +566,8 @@ fn widgets_round_trip_with_the_agreed_json_names() {
     for (w, (_, name)) in json["widgets"].as_array().unwrap().iter().zip(kinds) {
         assert_eq!(w["kind"], name);
         assert_eq!((&w["anchor_x"], &w["anchor_y"]), (&"right".into(), &"center".into()));
-        assert_eq!(w.as_object().unwrap().len(), 15);
+        assert_eq!(w.as_object().unwrap().len(), 16);
+        assert_eq!(w["hour_format"], "12");
     }
 }
 
@@ -666,4 +668,16 @@ fn widget_ids_become_unique_and_the_list_is_capped() {
     let got = widgets_from(&many);
     let ids: HashSet<_> = got.iter().map(|w| &w.id).collect();
     assert_eq!((got.len(), ids.len()), (MAX_WIDGETS, MAX_WIDGETS));
+}
+
+#[test]
+fn a_clock_keeps_its_hour_format_and_a_bad_one_follows_windows() {
+    let got = widgets_from(
+        r##"[ { "kind": "clock" }, { "kind": "clock", "hour_format": "12" }, { "kind": "clock", "hour_format": "24" },
+            { "kind": "clock", "hour_format": 24 }, { "kind": "clock", "hour_format": "13" }, { "kind": "clock", "hour_format": null } ]"##,
+    );
+    let formats: Vec<HourFormat> = got.iter().map(|w| w.hour_format).collect();
+    assert_eq!(formats, [HourFormat::System, HourFormat::H12, HourFormat::H24, HourFormat::System, HourFormat::System, HourFormat::System]);
+    assert_eq!([HourFormat::System, HourFormat::H12, HourFormat::H24].map(HourFormat::hour24), [None, Some(false), Some(true)]);
+    assert!(serde_json::to_string(&got[1]).unwrap().contains(r#""hour_format":"12""#));
 }

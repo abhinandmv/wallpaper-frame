@@ -13,7 +13,7 @@ pub use layout::{Area, Line, anchor, font_px, font_weight, resolve, set_font_siz
 pub use rules::{Conditions, Needs, monitor_for, needs, runs};
 pub use snap::{Corner, Guide, MARGIN, Resized, SNAP_PX, Snapped, drag_corner, drag_move};
 pub use wf_fit::{Rect, Size};
-pub use wf_settings::{AnchorX, AnchorY, Widget, WidgetKind};
+pub use wf_settings::{AnchorX, AnchorY, HourFormat, Widget, WidgetKind};
 
 /// A default `kind` widget in the middle of `monitor`, with an id not in `existing_ids`.
 pub fn new_widget<'a>(
@@ -36,6 +36,7 @@ pub fn new_widget<'a>(
         font_size: kind.default_font_size(),
         font_family: String::new(),
         font_weight: 0,
+        hour_format: HourFormat::System,
         color: "#ffffff".into(),
         opacity: 1.0,
     }

@@ -206,7 +206,7 @@ pub struct AppRule {
 
 mod widget;
 pub use widget::{
-    AnchorX, AnchorY, FONT_RANGE, MAX_WIDGETS, OPACITY_RANGE, Widget, WidgetKind, fresh_widget_id,
+    AnchorX, AnchorY, FONT_RANGE, HourFormat, MAX_WIDGETS, OPACITY_RANGE, Widget, WidgetKind, fresh_widget_id,
 };
 
 /// Everything the user can configure.

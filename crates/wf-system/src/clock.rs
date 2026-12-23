@@ -2,7 +2,8 @@
 //! and date widgets and their preview in the manager both use these, so they always agree.
 
 use windows::Win32::Globalization::{
-    ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SMONTHDAY, TIME_NOSECONDS, TIME_NOTIMEMARKER,
+    ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SMONTHDAY, TIME_FORCE24HOURFORMAT, TIME_FORMAT_FLAGS,
+    TIME_NOSECONDS, TIME_NOTIMEMARKER,
 };
 use windows::core::{PCWSTR, w};
 
@@ -21,10 +22,16 @@ fn date(pattern: PCWSTR) -> String {
 }
 
 /// The time now, digits only (no seconds, no AM / PM): a clock widget's box has no room for more.
-pub fn time_text() -> String {
-    let flags = TIME_NOSECONDS | TIME_NOTIMEMARKER;
-    // SAFETY: formats the current local time into a local buffer.
-    formatted(|buf| unsafe { GetTimeFormatEx(PCWSTR::null(), flags, None, PCWSTR::null(), Some(buf)) })
+/// `hour24` picks 24-hour (`Some(true)`) or 12-hour (`Some(false)`) time; `None` follows Windows.
+pub fn time_text(hour24: Option<bool>) -> String {
+    let (flags, picture) = match hour24 {
+        None => (TIME_NOSECONDS | TIME_NOTIMEMARKER, PCWSTR::null()),
+        Some(true) => (TIME_NOSECONDS | TIME_NOTIMEMARKER | TIME_FORCE24HOURFORMAT, PCWSTR::null()),
+        // A picture can't be combined with the flags above; it names what to show itself.
+        Some(false) => (TIME_FORMAT_FLAGS(0), w!("h:mm")),
+    };
+    // SAFETY: formats the current local time into a local buffer; `picture` is null or a constant.
+    formatted(|buf| unsafe { GetTimeFormatEx(PCWSTR::null(), flags, None, picture, Some(buf)) })
 }
 
 /// Today's weekday, then day and month in this user's order, without the year.
@@ -49,8 +56,19 @@ mod tests {
 
     #[test]
     fn the_time_is_digits_without_a_marker() {
-        let text = time_text();
-        assert!(text.chars().any(|c| c.is_ascii_digit()) && !text.contains(' '), "{text}");
-        assert!(!text.chars().any(char::is_alphabetic), "{text}");
+        for hour24 in [None, Some(false), Some(true)] {
+            let text = time_text(hour24);
+            assert!(text.chars().any(|c| c.is_ascii_digit()) && !text.contains(' '), "{text}");
+            assert!(!text.chars().any(char::is_alphabetic), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_hour_follows_the_chosen_format() {
+        let hour = |text: String| text.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u32>().unwrap();
+        let (twelve, twenty_four) = (hour(time_text(Some(false))), hour(time_text(Some(true))));
+        assert!((1..=12).contains(&twelve) && twenty_four < 24, "{twelve} {twenty_four}");
+        // the same hour, unless it turned between the two calls
+        assert!(twenty_four % 12 == twelve % 12 || (twenty_four + 1) % 12 == twelve % 12, "{twelve} {twenty_four}");
     }
 }

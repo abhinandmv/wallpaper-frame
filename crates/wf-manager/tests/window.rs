@@ -136,11 +136,19 @@ fn manager_window_answers_the_page_and_frees_webview2_on_close() {
     let res = probe(&m, "(async () => { document.querySelector('[data-key=add-now_playing]').click(); await changes; const id = ui.widget, got = await wf.call({op: 'fonts'}); const listed = document.querySelector('select[aria-label=Font]').options.length; const pick = (label, v) => { const s = document.querySelector(`select[aria-label=${label}]`); s.value = v; s.dispatchEvent(new Event('change', {bubbles: true})); s.dispatchEvent(new Event('blur')); return changes; }; await pick('Font', 'Arial'); await pick('Boldness', '800'); const el = widgetEl(id), w = widgetById(id), look = getComputedStyle(el); window.__probe = [got.kind, got.families.includes('Segoe UI'), listed - got.families.length, w.font_family, w.font_weight, look.fontFamily.split(',')[0], look.fontWeight, getComputedStyle(el.querySelector('.song')).fontWeight]; })()");
     assert_eq!(res, serde_json::json!(["fonts", true, 1, "Arial", 800, "Arial", "800", "900"]));
     // The preview's clock and date are the app's own text in Windows' format, as on the desktop.
-    let before = (wf_system::clock::time_text(), wf_system::clock::date_text());
+    let before = (wf_system::clock::time_text(None), wf_system::clock::date_text());
     let res = probe(&m, "(async () => { for (const k of ['clock', 'date']) { document.querySelector(`[data-key=add-${k}]`).click(); await changes; } const t0 = Date.now(); while (!clock && Date.now() - t0 < 5000) await new Promise(r => setTimeout(r, 50)); await new Promise(r => setTimeout(r, 150)); window.__probe = ['clock', 'date'].map(k => document.querySelector(`[data-now=${k}]`).textContent); })()");
-    let after = (wf_system::clock::time_text(), wf_system::clock::date_text());
+    let after = (wf_system::clock::time_text(None), wf_system::clock::date_text());
     let shown = (res[0].as_str().unwrap_or_default().to_string(), res[1].as_str().unwrap_or_default().to_string());
     assert!(shown == before || shown == after, "{res} is neither {before:?} nor {after:?}"); // the minute may turn meanwhile
+    // A clock set to 12-hour or 24-hour time shows that, whatever Windows uses.
+    for (pick, hour24) in [("12", false), ("24", true)] {
+        let before = wf_system::clock::time_text(Some(hour24));
+        let res = probe(&m, &format!("(async () => {{ const id = ui.state.settings.widgets.find(w => w.kind === 'clock').id; selectWidget(id); [...document.querySelectorAll('[aria-label=\"Time format\"] button')].find(b => b.textContent === '{pick}-hour').click(); await changes; await new Promise(r => setTimeout(r, 2300)); window.__probe = [widgetById(id).hour_format, document.querySelector('[data-now=clock]').textContent]; }})()"));
+        let after = wf_system::clock::time_text(Some(hour24));
+        assert_eq!(res[0], pick, "{res}");
+        assert!(res[1] == before.as_str() || res[1] == after.as_str(), "{res} is neither {before} nor {after}");
+    }
     // The window takes its colours from that wallpaper's picture.
     let res = probe(&m, "const t0 = Date.now(), wait = setInterval(() => { const h = hues.get(ui.state.shown[m0]); if (h !== undefined || Date.now() - t0 > 8000) { clearInterval(wait); window.__probe = [h ?? 'none', document.documentElement.style.getPropertyValue('--h'), document.documentElement.style.getPropertyValue('--bg')]; } }, 50)");
     assert!(res[0].is_number() && res[1].as_str() == Some(&*res[0].to_string()) && res[2] == "", "{res}");

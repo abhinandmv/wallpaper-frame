@@ -151,21 +151,23 @@ function fitWidget(el) {
 /** What a clock or date shows now: the app's own text in Windows' format, as on the desktop.
  *  Until the first answer arrives, the browser's nearest guess (digits only, like the clock box). */
 let clock = null, asked = false;
-function nowText(kind) {
+function nowText(kind, hours) {
   if (!asked) { asked = true; askClock(); setInterval(askClock, 2000); } // from the first widget drawn: the bridge exists by then
-  if (clock) return kind === 'date' ? clock.date : clock.time;
+  if (clock) return kind === 'date' ? clock.date : clock[{ 12: 'time_12', 24: 'time_24' }[hours] || 'time'];
   if (kind === 'date') return new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
-  return new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).formatToParts().filter((p) => p.type !== 'dayPeriod').map((p) => p.value).join('').trim();
+  const how = { timeStyle: 'short', ...(hours === '12' || hours === '24' ? { hour12: hours === '12' } : {}) };
+  return new Intl.DateTimeFormat(undefined, how).formatToParts().filter((p) => p.type !== 'dayPeriod').map((p) => p.value).join('').trim();
 }
 function askClock() {
   const shown = document.querySelectorAll('[data-now]');
   if (!shown.length && clock) return; // nothing to keep current
   bridge.call({ op: 'clock' }).then((res) => {
     if (res.kind !== 'clock') return;
-    clock = { time: res.time, date: res.date };
+    clock = res;
     document.querySelectorAll('[data-now]').forEach((el) => {
-      if (el.textContent === nowText(el.dataset.now)) return;
-      el.textContent = nowText(el.dataset.now);
+      const text = nowText(el.dataset.now, el.dataset.hours);
+      if (el.textContent === text) return;
+      el.textContent = text;
       const box = el.closest('.w');
       if (box) fitWidget(box);
     });
@@ -177,7 +179,7 @@ function widgetFace(w) {
   const line = (a, b) => h('div', { class: 'ln fit' }, h('span', {}, a), h('span', {}, b));
   const bar = (pct) => h('div', { class: 'br' }, h('i', { style: `width:${pct}%` }));
   switch (w.kind) {
-    case 'clock': case 'date': return h('div', { class: `${w.kind} fit`, 'data-now': w.kind }, nowText(w.kind));
+    case 'clock': case 'date': return h('div', { class: `${w.kind} fit`, 'data-now': w.kind, 'data-hours': w.hour_format }, nowText(w.kind, w.hour_format));
     case 'system': return [line('CPU', '14%'), bar(14), line('Memory', '46%'), bar(46)];
     case 'network': return [line('Down', '12.4 MB/s'), line('Up', '0.8 MB/s')];
     case 'battery': return ui.state.has_battery ? [line('Battery', '82%'), bar(82)] : h('div', { class: 'fit' }, 'No battery');
@@ -290,6 +292,7 @@ function widgetInspector(m, w) {
       row('Show', null, toggle(w.enabled, (on) => set('enabled', on), 'Show')),
       row('Monitor', null, select([...(away ? [[w.monitor, 'Not connected']] : []), ...ui.state.monitors.map((x) => [x.id, monitorName(x.id)])], away ? w.monitor : p.monitor,
         (v) => { ui.monitor = v; changeWidget(() => ({ do: 'monitor', id: w.id, monitor: v })); }, 'Monitor')),
+      w.kind === 'clock' ? row('Time format', null, seg([['system', 'Windows'], ['12', '12-hour'], ['24', '24-hour']], w.hour_format || 'system', (v) => set('hour_format', v), 'Time format')) : null,
       w.kind === 'visualizer' ? null : row('Font size', null, live((v) => tryWidget({ do: 'font', id: w.id, size: Number(v) }),
         slider('Font size', { min: 12, max: 240, step: 1, value: Math.round(w.font_size) }, (v) => `${v} px`, (v) => changeWidget(() => ({ do: 'font', id: w.id, size: v }))))),
       w.kind === 'visualizer' ? null : row('Font', null, fontPicker(w)),
