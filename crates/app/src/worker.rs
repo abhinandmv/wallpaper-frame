@@ -146,6 +146,8 @@ pub struct Worker {
     /// Scenes and models loading on a background thread.
     loading: HashMap<String, Loading>,
     surfaces: Vec<Option<Surface>>,
+    /// Widget window per monitor, in front of the wallpaper windows.
+    widgets: Vec<crate::widgets::Layer>,
     gpu: Gpu,
     /// Our hidden window: display changes and Explorer restarts arrive here.
     host: HWND,
@@ -288,6 +290,7 @@ impl Worker {
             gfx: HashMap::new(),
             loading: HashMap::new(),
             surfaces: Vec::new(),
+            widgets: Vec::new(),
             gpu,
             host,
             link,
@@ -416,6 +419,7 @@ impl Worker {
         self.loading.clear();
         self.sources.clear();
         self.surfaces.clear();
+        self.widgets.clear();
         match Gpu::new(quality::gpu_policy(self.settings.gpu_policy)) {
             Ok(g) => self.gpu = g,
             Err(e) => self.send(Report::Error { message: format!("Couldn't switch the graphics card: {}", e.message()) }),
@@ -428,6 +432,7 @@ impl Worker {
     fn reattach(&mut self) {
         self.lives.clear();
         self.surfaces.clear();
+        self.widgets.clear();
         self.target = desktop::find_target();
         let Some(target) = self.target else {
             self.send(Report::Error { message: "Couldn't find the Windows desktop to draw on.".into() });
@@ -456,6 +461,10 @@ impl Worker {
             .collect();
         for message in problems {
             self.send(Report::Error { message });
+        }
+        // shortcut: the widget spike is switched on by an environment variable; settings replace it.
+        if std::env::var_os("WF_WIDGET_SPIKE").is_some() {
+            self.widgets = self.monitors.iter().filter_map(|m| crate::widgets::Layer::new(&self.gpu, target, m.rect)).collect();
         }
         self.refresh();
     }
@@ -547,6 +556,7 @@ impl Worker {
         }
         self.shown = shown;
         self.dirty = vec![true; self.monitors.len()];
+        self.update_widgets();
         self.apply_playback(now);
     }
 
@@ -706,6 +716,20 @@ impl Worker {
         }
     }
 
+    /// Keeps widgets in front of the wallpaper windows and redraws the ones whose value changed.
+    fn update_widgets(&mut self) {
+        if self.widgets.is_empty() {
+            return;
+        }
+        if let Some(t) = self.target {
+            let layers: Vec<HWND> = self.widgets.iter().map(|w| w.hwnd).collect();
+            desktop::keep_in_front(&layers, t);
+        }
+        for w in &mut self.widgets {
+            w.update(&self.gpu);
+        }
+    }
+
     /// Starts audio capture and now-playing while a web page or a scene that wants them plays.
     fn sync_listeners(&mut self, now: Instant) {
         let web = live::listeners_wanted(self.lives.iter().flatten().map(|l| (l.what(), l.is_paused())));
@@ -762,6 +786,7 @@ impl Worker {
                     desktop::keep_behind_icons(l.hwnd(), t);
                 }
             }
+            self.update_widgets();
             // shortcut: Auto follows the power state only here, once a second; listen for
             // WM_POWERBROADCAST power-source changes if that lags noticeably.
             if self.settings.quality_mode == wf_settings::QualityMode::Auto && wf_quality::power() != self.quality_ctx.power {
@@ -886,6 +911,7 @@ impl Worker {
         self.loading.clear();
         self.sources.clear();
         self.surfaces.clear();
+        self.widgets.clear();
         if let Some(t) = self.target {
             desktop::refresh(t.parent);
         }

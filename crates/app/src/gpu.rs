@@ -24,7 +24,7 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+    DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_MATRIX_3X2_F, DXGI_PRESENT, DXGI_SCALING_STRETCH,
@@ -66,6 +66,14 @@ impl Drop for Surface {
             let _ = DestroyWindow(self.hwnd);
         }
     }
+}
+
+/// A small see-through picture inside a widget window: its own swap chain, placed by offset,
+/// so redrawing it touches nothing else.
+pub struct Overlay {
+    swap: IDXGISwapChain1,
+    _target: IDCompositionTarget,
+    _visual: IDCompositionVisual,
 }
 
 /// Bitmap properties for a premultiplied BGRA bitmap with `options`.
@@ -146,6 +154,53 @@ impl Gpu {
             target.SetRoot(&visual)?;
             self.dcomp.Commit()?;
             Ok(Surface { hwnd, size: (desc.Width, desc.Height), buffer: Cell::new((desc.Width, desc.Height)), swap, _target: target, _visual: visual })
+        }
+    }
+
+    /// A see-through `width` x `height` picture at (`x`, `y`) inside `hwnd`.
+    pub fn overlay(&self, hwnd: HWND, x: i32, y: i32, width: u32, height: u32) -> Result<Overlay> {
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: width.max(1),
+            Height: height.max(1),
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+            ..Default::default()
+        };
+        // SAFETY: COM calls creating resources bound to our own window.
+        unsafe {
+            let swap = self.factory.CreateSwapChainForComposition(&self.device, &desc, None)?;
+            let target = self.dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let visual = self.dcomp.CreateVisual()?;
+            visual.SetContent(&swap)?;
+            visual.SetOffsetX2(x as f32)?;
+            visual.SetOffsetY2(y as f32)?;
+            target.SetRoot(&visual)?;
+            self.dcomp.Commit()?;
+            Ok(Overlay { swap, _target: target, _visual: visual })
+        }
+    }
+
+    /// Clears `overlay` to see-through, lets `paint` draw on it with Direct2D, and presents.
+    pub fn draw_overlay(&self, overlay: &Overlay, paint: impl FnOnce(&ID2D1DeviceContext)) -> Result<()> {
+        // SAFETY: wraps our own swap chain's back buffer for Direct2D; the target is unbound
+        // before presenting.
+        unsafe {
+            let back: IDXGISurface = overlay.swap.GetBuffer(0)?;
+            let props = bitmap_props(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, true);
+            let target = self.d2d.CreateBitmapFromDxgiSurface(&back, Some(&props))?;
+            self.d2d.SetTarget(&target);
+            self.d2d.BeginDraw();
+            self.d2d.Clear(Some(&D2D1_COLOR_F::default()));
+            paint(&self.d2d);
+            let drawn = self.d2d.EndDraw(None, None);
+            self.d2d.SetTarget(None::<&ID2D1Image>);
+            drawn?;
+            overlay.swap.Present(0, DXGI_PRESENT(0)).ok()
         }
     }
 

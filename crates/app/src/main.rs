@@ -21,6 +21,7 @@ mod quality;
 mod source;
 mod system;
 mod tray;
+mod widgets;
 mod worker;
 
 use std::path::{Path, PathBuf};

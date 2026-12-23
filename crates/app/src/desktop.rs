@@ -10,9 +10,9 @@ use windows::Win32::Graphics::Gdi::{InvalidateRect, MapWindowPoints};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, EnumChildWindows, EnumWindows, FindWindowExW, FindWindowW, GW_HWNDNEXT, GetClassNameW,
-    GetForegroundWindow, GetWindow, SMTO_NORMAL, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE,
+    GetForegroundWindow, GetTopWindow, GetWindow, HWND_TOP, SMTO_NORMAL, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SendMessageTimeoutW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, w};
 
@@ -110,6 +110,16 @@ pub fn find_target() -> Option<Target> {
 /// pixels) and under the icons. DirectComposition draws into it, or with `hosts_children` it
 /// holds another window (a web page or a program).
 pub fn create_window(target: Target, screen: RECT, hosts_children: bool) -> Option<HWND> {
+    create(target, screen, hosts_children, false)
+}
+
+/// A see-through window for widgets over `area`. Clicks pass through it, and it cuts no hole
+/// in the wallpaper windows under it (`WS_EX_TRANSPARENT` keeps it out of their clipping).
+pub fn create_widget_window(target: Target, area: RECT) -> Option<HWND> {
+    create(target, area, false, true)
+}
+
+fn create(target: Target, screen: RECT, hosts_children: bool, widget: bool) -> Option<HWND> {
     let mut corners = [POINT { x: screen.left, y: screen.top }, POINT { x: screen.right, y: screen.bottom }];
     // Hidden until it sits in the right place, so it never flashes over the icons.
     let mut style = WINDOW_STYLE(WS_CHILD.0 | WS_CLIPSIBLINGS.0);
@@ -119,6 +129,9 @@ pub fn create_window(target: Target, screen: RECT, hosts_children: bool) -> Opti
     } else {
         // DirectComposition draws it; hosted windows need a normal surface instead.
         ex.0 |= WS_EX_NOREDIRECTIONBITMAP.0;
+    }
+    if widget {
+        ex.0 |= WS_EX_TRANSPARENT.0;
     }
     // SAFETY: creates our own window of the class registered by `tray::create_window`, as a
     // child of a live Explorer window, then places and shows it.
@@ -162,6 +175,32 @@ pub fn keep_behind_icons(child: HWND, target: Target) {
             below = GetWindow(h, GW_HWNDNEXT);
         }
         let _ = SetWindowPos(child, Some(icons), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+/// Keeps the widget windows `layers` in front of every wallpaper window: straight under the
+/// icons when they share a parent, else on top of it. A page or program that opens later is
+/// put under the icons too, which would cover them.
+pub fn keep_in_front(layers: &[HWND], target: Target) {
+    // SAFETY: Z-order walk among the parent's children, and moves of our own windows.
+    unsafe {
+        let mut next = match target.behind {
+            Some(icons) => GetWindow(icons, GW_HWNDNEXT),
+            None => GetTopWindow(Some(target.parent)),
+        };
+        let mut leading = 0;
+        while let Ok(h) = next
+            && layers.contains(&h)
+        {
+            leading += 1;
+            next = GetWindow(h, GW_HWNDNEXT);
+        }
+        if leading == layers.len() {
+            return;
+        }
+        for &layer in layers {
+            let _ = SetWindowPos(layer, Some(target.behind.unwrap_or(HWND_TOP)), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
     }
 }
 
