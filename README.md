@@ -126,6 +126,13 @@ and settings**; even then the wallpapers go to the Recycle Bin, not straight awa
   10), **Delete** removes. **Done** or **Enter** saves, **Cancel** or **Esc** leaves everything as
   it was. **Show Display N** goes on to the next monitor and keeps your changes.
 - Outside this mode clicks go straight through widgets to the desktop.
+- Each text widget has its own **Font** and **Boldness** on the Desktop page, next to its size and
+  colour. The font list is every font family installed on your PC (none are bundled), each shown
+  in its own typeface; type a name to jump to it. Boldness goes from Thin to Black in nine steps;
+  a font shows the nearest weight it has. **Default** keeps the look a widget had before: a light
+  clock, regular text, a semibold song title. A title stays two steps bolder than the rest. Text
+  that gets too wide for its box is drawn smaller so it still fits, and a long song title is cut
+  off with an ellipsis.
 
 ### Multi-monitor and fit
 
@@ -290,7 +297,10 @@ resolution and wallpaper.
 Desktop widgets are drawn by the worker on one see-through window per monitor, between the
 wallpaper and the icons. Each has its own small surface, redrawn only when what it shows changes.
 They stop while nobody can see them (locked, display off, a fullscreen app on that monitor); with
-no widgets there is no window and no sampling.
+no widgets there is no window and no sampling. A widget's font is looked up by family name in the
+system's fonts with DirectWrite; one that isn't installed (settings from another PC) is drawn with
+the app's own font and kept in the settings. The manager lists the installed families when a
+widget's settings are first opened, and its preview uses the same family and weight.
 
 While they are arranged on the real desktop, the same surfaces hang on a temporary full-screen
 window instead. Under it a second window shows a live DWM thumbnail of Explorer's desktop window,
