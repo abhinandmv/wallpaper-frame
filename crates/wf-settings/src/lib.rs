@@ -261,6 +261,9 @@ pub struct Settings {
     /// Desktop widgets, on every monitor. Bad entries are dropped one by one on load.
     #[serde(deserialize_with = "widget::list_de")]
     pub widgets: Vec<Widget>,
+    /// The wallpapers that come with the app were put into the wallpaper folder (done once).
+    #[serde(deserialize_with = "or_default")]
+    pub starter_wallpapers_added: bool,
 }
 
 impl Default for Settings {
@@ -289,6 +292,7 @@ impl Default for Settings {
             favourites: Vec::new(),
             property_values: BTreeMap::new(),
             widgets: Vec::new(),
+            starter_wallpapers_added: false,
         }
     }
 }

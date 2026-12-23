@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Slow tide</title>
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #0c4258; }
+.stage { --u: calc(max(100vw, 100vh * 16 / 9) / 2560); position: absolute; left: 50%; top: 50%;
+  width: calc(2560 * var(--u)); height: calc(1440 * var(--u)); margin: calc(-720 * var(--u)) 0 0 calc(-1280 * var(--u)); overflow: hidden; }
+.stage * { position: absolute; }
+.stage svg { display: block; overflow: visible; }
+.stage svg * { position: static; }
+.full { left: 0; top: 0; width: 100%; height: 100%; }
+.wave { left: 0; width: 150%; animation: drift linear infinite; will-change: transform; }
+@keyframes drift { to { transform: translateX(-33.3333%); } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="stage" aria-hidden="true">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2560 1440" class="full">
+<defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#8fd3e0" stop-opacity="1"/><stop offset="1" stop-color="#fbe3c8" stop-opacity="1"/></linearGradient></defs><path fill="url(#sky)" d="M0 0h2560v1440H0z"/>
+<circle cx="1660" cy="560" r="170" fill="#ff8d6b"/>
+
+</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 640 3840 800" class="wave" style="top:44.4%;animation-duration:110s">
+<path fill="#3d9fb5" d="M0 760Q320 670 640 760T1280 760T1920 760T2560 760T3200 760T3840 760T4480 760T5120 760V1440H0z"/>
+<path fill="none" stroke="#fff" stroke-opacity="0.2" stroke-width="5" d="M0 784Q320 694 640 784T1280 784T1920 784T2560 784T3200 784T3840 784T4480 784T5120 784"/>
+
+</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 805 3840 635" class="wave" style="top:55.9%;animation-duration:84s">
+<path fill="#1f7f99" d="M-930 925Q-610 821 -290 925T350 925T990 925T1630 925T2270 925T2910 925T3550 925T4190 925V1440H-930z"/>
+<path fill="none" stroke="#fff" stroke-opacity="0.3" stroke-width="8" d="M-930 949Q-610 845 -290 949T350 949T990 949T1630 949T2270 949T2910 949T3550 949T4190 949"/>
+
+</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 970 3840 470" class="wave" style="top:67.4%;animation-duration:64s">
+<path fill="#145e78" d="M-420 1090Q-100 972 220 1090T860 1090T1500 1090T2140 1090T2780 1090T3420 1090T4060 1090T4700 1090V1440H-420z"/>
+<path fill="none" stroke="#fff" stroke-opacity="0.4" stroke-width="11" d="M-420 1114Q-100 996 220 1114T860 1114T1500 1114T2140 1114T2780 1114T3420 1114T4060 1114T4700 1114"/>
+
+</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 1135 3840 305" class="wave" style="top:78.8%;animation-duration:48s">
+<path fill="#0c4258" d="M-1130 1255Q-810 1123 -490 1255T150 1255T790 1255T1430 1255T2070 1255T2710 1255T3350 1255T3990 1255V1440H-1130z"/>
+<path fill="none" stroke="#fff" stroke-opacity="0.5" stroke-width="14" d="M-1130 1279Q-810 1147 -490 1279T150 1279T790 1279T1430 1279T2070 1279T2710 1279T3350 1279T3990 1279"/>
+
+</svg>
+</div>
+</body>
+</html>

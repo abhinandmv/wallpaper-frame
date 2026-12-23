@@ -19,6 +19,7 @@ mod plan;
 mod playlist;
 mod quality;
 mod source;
+mod starter;
 mod system;
 mod tray;
 mod widgets;
@@ -71,7 +72,9 @@ fn main() {
     let mut settings = load_settings(settings_path.as_deref());
     // the wallpaper folder moved from Pictures to the app's own folder: bring old files along
     let library = settings.library_dir();
-    if migrate::move_old_library(&mut settings, &wf_settings::old_default_library_dir(), &library) > 0
+    let moved = migrate::move_old_library(&mut settings, &wf_settings::old_default_library_dir(), &library) > 0;
+    let added = starter::add_once(&mut settings, &library);
+    if (moved || added)
         && let Some(p) = settings_path.as_deref()
     {
         let _ = wf_settings::save(&settings, p);
@@ -169,8 +172,10 @@ fn load_settings(path: Option<&Path>) -> Settings {
         s.sound.muted = true;
         return s;
     }
-    let loaded = wf_settings::load(path);
+    let mut loaded = wf_settings::load(path);
     if let Some(problem) = loaded.problem {
+        // the starter wallpapers may have been added and deleted before: don't bring them back
+        loaded.settings.starter_wallpapers_added = true;
         system::message(&format!("Your settings couldn't be read, so defaults are used.\n\n{problem}"), true);
     }
     loaded.settings
