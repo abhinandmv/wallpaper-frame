@@ -6,7 +6,9 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Globalization::{DATE_LONGDATE, ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS, TIME_NOTIMEMARKER};
+use windows::Win32::Globalization::{
+    ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SMONTHDAY, TIME_NOSECONDS, TIME_NOTIMEMARKER,
+};
 use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 use windows::core::{PCWSTR, w};
 use wf_media::{MediaWatcher, NowPlaying, Playback};
@@ -369,19 +371,18 @@ fn time_text() -> String {
     formatted(|buf| unsafe { GetTimeFormatEx(PCWSTR::null(), flags, None, PCWSTR::null(), Some(buf)) })
 }
 
-/// Today as this user's long date.
+/// Today's weekday, then day and month in this user's order. There is no room for the year.
 fn date_text() -> String {
-    let date = |flags, pattern: PCWSTR| {
-        // SAFETY: formats today's date into a local buffer; `pattern` is null or a literal.
-        formatted(|buf| unsafe { GetDateFormatEx(PCWSTR::null(), flags, None, pattern, Some(buf), PCWSTR::null()) })
+    // The pattern `DATE_MONTHDAY` stands for: GetDateFormatEx itself refuses that flag.
+    let mut month_day = [0u16; 80];
+    // SAFETY: reads a pattern into a local buffer, which stays terminated when nothing is written.
+    unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_SMONTHDAY, Some(&mut month_day)) };
+    let date = |pattern: PCWSTR| {
+        let none = ENUM_DATE_FORMATS_FLAGS(0);
+        // SAFETY: formats today's date into a local buffer; `pattern` is terminated and outlives the call.
+        formatted(|buf| unsafe { GetDateFormatEx(PCWSTR::null(), none, None, pattern, Some(buf), PCWSTR::null()) })
     };
-    let none = ENUM_DATE_FORMATS_FLAGS(0);
-    with_weekday(date(DATE_LONGDATE, PCWSTR::null()), &date(none, w!("dddd")), &date(none, w!("ddd")))
-}
-
-/// Some regions' long date leaves the weekday out; the widget always shows it.
-fn with_weekday(long: String, day: &str, short_day: &str) -> String {
-    if long.contains(day) || long.contains(short_day) { long } else { format!("{day} {long}") }
+    format!("{} {}", date(w!("dddd")), date(PCWSTR(month_day.as_ptr())))
 }
 
 #[cfg(test)]

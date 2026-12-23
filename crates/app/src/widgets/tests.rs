@@ -113,12 +113,14 @@ fn clocks_wake_right_at_the_minute() {
 }
 
 #[test]
-fn the_date_always_has_a_weekday() {
-    let f = |long: &str| with_weekday(long.into(), "Wednesday", "Wed");
-    assert_eq!(f("23 December 2026"), "Wednesday 23 December 2026");
-    assert_eq!(f("Wednesday, December 23, 2026"), "Wednesday, December 23, 2026");
-    assert_eq!(f("Wed 23 December"), "Wed 23 December");
-    assert!(!time_text().is_empty() && !time_text().contains(' ') && date_text().len() > 8);
+fn the_date_is_weekday_day_and_month_without_a_year() {
+    let part = |pattern| formatted(|buf| unsafe {
+        GetDateFormatEx(PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), None, pattern, Some(buf), PCWSTR::null())
+    });
+    let text = date_text();
+    assert!(text.starts_with(&part(w!("dddd"))) && text.contains(&part(w!("d"))), "{text}");
+    assert!(!text.contains(&part(w!("yyyy"))), "{text}");
+    assert!(!time_text().is_empty() && !time_text().contains(' '));
 }
 
 #[test]
