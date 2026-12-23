@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::io::{self, Read, Write};
 
 /// Bump on any incompatible change to [`Command`], [`Report`] or framing.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 /// Largest frame body either side will write or accept.
 pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 
@@ -62,6 +62,10 @@ pub enum Command {
         monitor: String,
         paused: bool,
         muted: bool,
+        /// Nobody can see this monitor (away, locked, display off, fullscreen app): desktop
+        /// widgets on it stop too. Missing means they keep running.
+        #[serde(default)]
+        widgets_paused: bool,
     },
     Pause,
     Resume,
@@ -187,6 +191,7 @@ mod tests {
                 monitor: "m".into(),
                 paused: true,
                 muted: false,
+                widgets_paused: true,
             },
             Command::Pause,
             Command::Resume,
@@ -226,6 +231,18 @@ mod tests {
             assert_eq!(&round_trip(r), r);
         }
         assert_eq!(round_trip(&Hello::current()), Hello::current());
+    }
+
+    #[test]
+    fn playback_without_the_widget_field_keeps_widgets_running() {
+        let old = json!({"type": "set_playback", "monitor": "m", "paused": true, "muted": false});
+        let want = Command::SetPlayback {
+            monitor: "m".into(),
+            paused: true,
+            muted: false,
+            widgets_paused: false,
+        };
+        assert_eq!(serde_json::from_value::<Command>(old).unwrap(), want);
     }
 
     #[test]

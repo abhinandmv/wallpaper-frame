@@ -36,7 +36,19 @@ const WORKER_EXIT: Duration = Duration::from_secs(5);
 struct Sent {
     settings: Option<Value>,
     wallpapers: HashMap<String, Option<String>>,
-    playback: HashMap<String, (bool, bool)>,
+    playback: HashMap<String, Play>,
+}
+
+/// The pause decision for one monitor, as [`Command::SetPlayback`] carries it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Play {
+    paused: bool,
+    muted: bool,
+    widgets_paused: bool,
+}
+
+fn play_for(verdict: Verdict, hidden: bool) -> Play {
+    Play { paused: matches!(verdict, Verdict::Pause(_)), muted: verdict == Verdict::PlayMuted, widgets_paused: hidden }
 }
 
 /// Commands that bring the worker from what it was `sent` to the current state: the settings
@@ -48,7 +60,7 @@ fn commands_for(
     monitors: &[String],
     shown: &[Option<String>],
     properties: Vec<(String, Value)>,
-    playback: &[(bool, bool)],
+    playback: &[Play],
 ) -> Vec<Command> {
     let mut out = Vec::new();
     if sent.settings.as_ref() != Some(&settings) {
@@ -62,10 +74,10 @@ fn commands_for(
         }
     }
     out.extend(properties.into_iter().map(|(monitor, properties)| Command::SetProperties { monitor, properties }));
-    for (id, &(paused, muted)) in monitors.iter().zip(playback) {
-        if sent.playback.get(id) != Some(&(paused, muted)) {
-            sent.playback.insert(id.clone(), (paused, muted));
-            out.push(Command::SetPlayback { monitor: id.clone(), paused, muted });
+    for (id, &play) in monitors.iter().zip(playback) {
+        if sent.playback.insert(id.clone(), play) != Some(play) {
+            let Play { paused, muted, widgets_paused } = play;
+            out.push(Command::SetPlayback { monitor: id.clone(), paused, muted, widgets_paused });
         }
     }
     out
@@ -100,6 +112,8 @@ pub struct App {
     /// Wallpaper shown on each monitor.
     shown: Vec<Option<String>>,
     verdicts: Vec<Verdict>,
+    /// Monitors nobody can see right now, where desktop widgets stop too.
+    hidden: Vec<bool>,
     /// Files that failed to open; not retried until picked again.
     failed: HashSet<String>,
     user_paused: bool,
@@ -150,6 +164,7 @@ impl App {
             monitors: Vec::new(),
             shown: Vec::new(),
             verdicts: Vec::new(),
+            hidden: Vec::new(),
             failed: HashSet::new(),
             user_paused: false,
             locked: false,
@@ -259,7 +274,10 @@ impl App {
         {
             active.is_ours = true;
         }
-        let verdicts = wf_pause::decide(&snap, &self.policy());
+        let policy = self.policy();
+        let verdicts = wf_pause::decide(&snap, &policy);
+        let covered = wf_pause::covered(&snap, &policy);
+        self.hidden = self.monitors.iter().map(|m| snap.session_away || covered.contains(&m.handle)).collect();
         self.verdicts = self
             .monitors
             .iter()
@@ -276,11 +294,10 @@ impl App {
     fn sync_worker(&mut self) {
         let Ok(settings) = serde_json::to_value(&self.settings) else { return };
         let ids: Vec<String> = self.monitors.iter().map(|m| m.id.clone()).collect();
-        let playback: Vec<(bool, bool)> = (0..ids.len())
-            .map(|i| match self.verdicts.get(i).copied().unwrap_or(Verdict::Play) {
-                Verdict::Pause(_) => (true, false),
-                Verdict::PlayMuted => (false, true),
-                Verdict::Play => (false, false),
+        let playback: Vec<Play> = (0..ids.len())
+            .map(|i| {
+                let verdict = self.verdicts.get(i).copied().unwrap_or(Verdict::Play);
+                play_for(verdict, self.hidden.get(i).copied().unwrap_or(false))
             })
             .collect();
         let props = std::mem::take(&mut self.outgoing);
@@ -557,7 +574,8 @@ mod tests {
     fn only_changes_reach_the_worker_settings_first() {
         let mut sent = Sent::default();
         let shown = vec![Some("a.mp4".to_string()), None];
-        let play = [(false, false), (true, false)];
+        let paused = Play { paused: true, ..Play::default() };
+        let play = [Play::default(), paused];
         let first = commands_for(&mut sent, json!({"fps_cap": 30}), &ids(), &shown, Vec::new(), &play);
         assert_eq!(
             first,
@@ -565,23 +583,40 @@ mod tests {
                 Command::ApplySettings { settings: json!({"fps_cap": 30}) },
                 Command::SetWallpaper { monitor: "A".into(), wallpaper: Some(json!("a.mp4")) },
                 Command::SetWallpaper { monitor: "B".into(), wallpaper: None },
-                Command::SetPlayback { monitor: "A".into(), paused: false, muted: false },
-                Command::SetPlayback { monitor: "B".into(), paused: true, muted: false },
+                Command::SetPlayback { monitor: "A".into(), paused: false, muted: false, widgets_paused: false },
+                Command::SetPlayback { monitor: "B".into(), paused: true, muted: false, widgets_paused: false },
             ]
         );
         assert!(commands_for(&mut sent, json!({"fps_cap": 30}), &ids(), &shown, Vec::new(), &play).is_empty(), "nothing changed");
 
         let shown = vec![Some("a.mp4".to_string()), Some("s/scene.json".to_string())];
         let props = vec![("B".to_string(), json!({"entry": "s/scene.json", "changes": {"rain": false}}))];
-        let next = commands_for(&mut sent, json!({"fps_cap": 30}), &ids(), &shown, props.clone(), &[(false, true), (true, false)]);
+        let next = commands_for(&mut sent, json!({"fps_cap": 30}), &ids(), &shown, props.clone(), &[Play { muted: true, ..Play::default() }, paused]);
         assert_eq!(
             next,
             [
                 Command::SetWallpaper { monitor: "B".into(), wallpaper: Some(json!("s/scene.json")) },
                 Command::SetProperties { monitor: "B".into(), properties: props[0].1.clone() },
-                Command::SetPlayback { monitor: "A".into(), paused: false, muted: true },
+                Command::SetPlayback { monitor: "A".into(), paused: false, muted: true, widgets_paused: false },
             ]
         );
+
+        // Paused by hand already; now a fullscreen app hides the monitor too.
+        let play = [Play { muted: true, ..Play::default() }, Play { widgets_paused: true, ..paused }];
+        assert_eq!(
+            commands_for(&mut sent, json!({"fps_cap": 30}), &ids(), &shown, Vec::new(), &play),
+            [Command::SetPlayback { monitor: "B".into(), paused: true, muted: false, widgets_paused: true }]
+        );
+    }
+
+    #[test]
+    fn verdicts_become_playback_and_only_hidden_monitors_stop_widgets() {
+        use wf_pause::Why;
+        let play = |paused, muted, widgets_paused| Play { paused, muted, widgets_paused };
+        assert_eq!(play_for(Verdict::Play, false), play(false, false, false));
+        assert_eq!(play_for(Verdict::PlayMuted, false), play(false, true, false));
+        assert_eq!(play_for(Verdict::Pause(Why::Manual), false), play(true, false, false));
+        assert_eq!(play_for(Verdict::Pause(Why::Manual), true), play(true, false, true));
     }
 
     #[test]

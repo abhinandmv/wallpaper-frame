@@ -257,3 +257,31 @@ fn live_probe_is_sane() {
     }
     assert_eq!(decide(&s, &Policy::default()).len(), s.displays.len());
 }
+
+#[test]
+fn covered_screens_do_not_depend_on_what_pauses_wallpapers() {
+    let game = with_window("game.exe", SCREEN_R, RIGHT);
+    let off = Policy { pause_on_fullscreen: false, manual_pause: true, ..Policy::default() };
+    assert_eq!(covered(&game, &off), [RIGHT]);
+    assert_eq!(covered(&game, &everywhere()), [RIGHT], "the other screen is still visible");
+    assert_eq!(covered(&game, &rules(&[("game.exe", AppRule::KeepRunning)])), [0; 0]);
+    assert_eq!(covered(&game, &rules(&[("game.exe", AppRule::Mute)])), [RIGHT]);
+}
+
+#[test]
+fn only_a_window_that_hides_the_screen_covers_it() {
+    let mut s = with_window("code.exe", Rect::new(-8, -8, 1928, 1048), LEFT);
+    win_mut(&mut s).maximized = true;
+    // Something may be fullscreen elsewhere, but this window leaves its own screen visible.
+    s.shell_says_fullscreen = true;
+    let p = Policy { pause_on_maximized: true, ..rules(&[("code.exe", AppRule::Pause)]) };
+    assert_eq!(covered(&s, &p), [0; 0]);
+    s.active = None;
+    assert_eq!(covered(&s, &p), [LEFT, RIGHT], "exclusive fullscreen");
+    s.shell_says_fullscreen = false;
+    assert_eq!(covered(&s, &p), [0; 0]);
+
+    let mut desktop = with_window("explorer.exe", SCREEN_L, LEFT);
+    win_mut(&mut desktop).is_shell = true;
+    assert_eq!(covered(&desktop, &p), [0; 0]);
+}

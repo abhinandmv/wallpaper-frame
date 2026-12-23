@@ -845,6 +845,7 @@ mod tests {
             monitor: m.into(),
             paused,
             muted: false,
+            widgets_paused: paused,
         };
         let settings = Command::ApplySettings {
             settings: serde_json::json!({}),

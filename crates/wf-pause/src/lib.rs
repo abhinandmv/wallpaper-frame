@@ -173,21 +173,12 @@ pub fn decide(snap: &Snapshot, policy: &Policy) -> Vec<(isize, Verdict)> {
         });
     };
 
-    let key = exe_key(&win.exe);
-    let rule = policy
-        .app_rules
-        .iter()
-        .find(|(name, _)| exe_key(name) == key)
-        .map(|(_, r)| *r);
-
-    let why = match rule {
+    let why = match rule_for(win, policy) {
         Some(AppRule::KeepRunning) => return all(Verdict::Play),
         Some(AppRule::Mute) => return all(Verdict::PlayMuted),
         Some(AppRule::Pause) => Why::AppRule,
         None => {
-            let home = snap.displays.iter().find(|d| d.id == win.display);
-            let covers = home.is_some_and(|d| win.bounds.covers(&d.bounds, policy.cover_slack_px));
-            if policy.pause_on_fullscreen && (covers || snap.shell_says_fullscreen) {
+            if policy.pause_on_fullscreen && (covers_its_display(snap, win, policy) || snap.shell_says_fullscreen) {
                 Why::Fullscreen
             } else if policy.pause_on_maximized && win.maximized {
                 Why::Maximized
@@ -204,6 +195,35 @@ pub fn decide(snap: &Snapshot, policy: &Policy) -> Vec<(isize, Verdict)> {
             (d.id, if hit { Verdict::Pause(why) } else { Verdict::Play })
         })
         .collect()
+}
+
+fn rule_for(win: &ActiveWindow, policy: &Policy) -> Option<AppRule> {
+    let key = exe_key(&win.exe);
+    policy.app_rules.iter().find(|(name, _)| exe_key(name) == key).map(|(_, r)| *r)
+}
+
+fn covers_its_display(snap: &Snapshot, win: &ActiveWindow, policy: &Policy) -> bool {
+    let home = snap.displays.iter().find(|d| d.id == win.display);
+    home.is_some_and(|d| win.bounds.covers(&d.bounds, policy.cover_slack_px))
+}
+
+/// Displays a fullscreen app hides right now, so nothing behind it can be seen. Unlike
+/// [`decide`] this ignores what the user chose to pause for; only a "keep running" rule (say,
+/// for a see-through overlay) counts as not hiding anything.
+pub fn covered(snap: &Snapshot, policy: &Policy) -> Vec<isize> {
+    match &snap.active {
+        // Exclusive fullscreen without a readable window: see `decide`.
+        None if snap.shell_says_fullscreen => snap.displays.iter().map(|d| d.id).collect(),
+        Some(win)
+            if !win.is_ours
+                && !win.is_shell
+                && rule_for(win, policy) != Some(AppRule::KeepRunning)
+                && covers_its_display(snap, win, policy) =>
+        {
+            vec![win.display]
+        }
+        _ => Vec::new(),
+    }
 }
 
 #[cfg(test)]

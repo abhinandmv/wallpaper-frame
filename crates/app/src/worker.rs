@@ -75,7 +75,7 @@ impl Changes {
                 let (Some(entry), Some(changes)) = (entry, changes) else { return Err(format!("bad properties from the UI: {properties}")) };
                 self.properties.push((monitor, entry, changes));
             }
-            Command::SetPlayback { monitor, paused, muted } => self.playback.push((monitor, verdict(paused, muted))),
+            Command::SetPlayback { monitor, paused, muted, .. } => self.playback.push((monitor, verdict(paused, muted))),
             Command::Pause => self.paused_all = Some(true),
             Command::Resume => self.paused_all = Some(false),
             Command::Ping { id } => self.pings.push(id),
@@ -981,8 +981,8 @@ mod tests {
         c.add(Command::ApplySettings { settings: serde_json::to_value(&s).unwrap() }).unwrap();
         c.add(Command::SetWallpaper { monitor: "A".into(), wallpaper: Some(json!(r"C:\v.mp4")) }).unwrap();
         c.add(Command::SetWallpaper { monitor: "B".into(), wallpaper: None }).unwrap();
-        c.add(Command::SetPlayback { monitor: "A".into(), paused: true, muted: false }).unwrap();
-        c.add(Command::SetPlayback { monitor: "B".into(), paused: false, muted: true }).unwrap();
+        c.add(Command::SetPlayback { monitor: "A".into(), paused: true, muted: false, widgets_paused: true }).unwrap();
+        c.add(Command::SetPlayback { monitor: "B".into(), paused: false, muted: true, widgets_paused: false }).unwrap();
         let props = json!({ "entry": r"C:\w\index.html", "changes": { "speed": { "value": 2 } } });
         c.add(Command::SetProperties { monitor: "A".into(), properties: props }).unwrap();
         c.add(Command::Ping { id: 4 }).unwrap();
