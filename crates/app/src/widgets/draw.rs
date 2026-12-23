@@ -9,13 +9,12 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_STRETCH_NORMAL,
-    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory,
-    IDWriteTextLayout, IDWriteTextLayout1, IDWriteTypography,
+    IDWriteFontCollection, IDWriteTextLayout, IDWriteTextLayout1, IDWriteTypography,
 };
-use windows::core::{BOOL, Interface, PCWSTR, Result, w};
+use windows::core::{BOOL, HSTRING, Interface, Result, w};
 use wf_widgets::{AnchorX, BAR_STEPS, Content, Rect};
 
 use crate::gpu::{Gpu, Overlay};
@@ -25,6 +24,10 @@ const LINE: f32 = 1.15;
 const BASELINE: f32 = 0.99;
 /// Thickness of the thin bars, in font sizes.
 const TRACK: f32 = 0.16;
+/// Least room between a label and its value, in font sizes.
+const ROW_GAP: f32 = 0.4;
+/// Weight of the text around widgets while arranging.
+const REGULAR: u16 = 400;
 
 /// Everything about a widget's looks but its content and size.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +38,11 @@ pub struct Look {
     pub scale: f32,
     /// Text sits on the side the widget is anchored to.
     pub align: AnchorX,
+    /// Font family; empty, or one this PC doesn't have, means the app's own.
+    pub family: String,
+    /// Font weight, 100 to 900, and that of a title.
+    pub weight: u16,
+    pub title_weight: u16,
     /// `0xRRGGBB`.
     pub rgb: u32,
     pub opacity: f32,
@@ -70,11 +78,17 @@ struct Canvas<'a> {
     /// Where text starts, and the room it has.
     left: f32,
     width: f32,
+    family: HSTRING,
+    weight: u16,
+    /// Letters a little closer together: the clock's big digits.
+    tight: bool,
 }
 
 pub struct Pen {
     dwrite: IDWriteFactory,
-    family: PCWSTR,
+    fonts: Option<IDWriteFontCollection>,
+    /// The font of widgets that name none.
+    family: HSTRING,
     /// Digits of one width, so changing numbers don't jiggle.
     figures: IDWriteTypography,
 }
@@ -86,17 +100,24 @@ impl Pen {
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut fonts = None;
             dwrite.GetSystemFontCollection(&mut fonts, false)?;
-            let variable = w!("Segoe UI Variable Display");
-            let (mut index, mut found) = (0, BOOL(0));
-            if let Some(f) = &fonts {
-                f.FindFamilyName(variable, &mut index, &mut found)?;
-            }
-            // Windows 10 only has the older Segoe UI.
-            let family = if found.as_bool() { variable } else { w!("Segoe UI") };
             let figures = dwrite.CreateTypography()?;
             figures.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
-            Ok(Self { dwrite, family, figures })
+            let mut pen = Self { dwrite, fonts, family: "Segoe UI".into(), figures };
+            // Windows 10 only has the older Segoe UI.
+            pen.family = pen.family("Segoe UI Variable Display");
+            Ok(pen)
         }
+    }
+
+    /// `wanted` when this PC has that font family, else the font of widgets that name none.
+    fn family(&self, wanted: &str) -> HSTRING {
+        let wanted = HSTRING::from(wanted);
+        let (mut index, mut found) = (0, BOOL(0));
+        if let Some(fonts) = self.fonts.as_ref().filter(|_| !wanted.is_empty()) {
+            // SAFETY: looks a name up in the system's fonts; the out-pointers are locals.
+            let _ = unsafe { fonts.FindFamilyName(&wanted, &mut index, &mut found) };
+        }
+        if found.as_bool() { wanted } else { self.family.clone() }
     }
 
     /// Draws `content` into `overlay`, whose widget box is `size` with [`pad`] around it.
@@ -116,9 +137,10 @@ impl Pen {
 
     /// A line of text in the middle of `r`, for what is drawn around widgets while arranging.
     pub fn label(&self, d2d: &ID2D1DeviceContext, text: &str, r: Rect, px: f32, align: AnchorX, rgb: u32) -> Result<()> {
-        let canvas = Canvas { pen: self, d2d, brush: self.brush(d2d, rgb)?, left: r.x as f32, width: r.width as f32 };
+        let (family, brush) = (self.family.clone(), self.brush(d2d, rgb)?);
+        let canvas = Canvas { pen: self, d2d, brush, left: r.x as f32, width: r.width as f32, family, weight: REGULAR, tight: false };
         let top = r.y as f32 + (r.height as f32 - LINE * px) / 2.0;
-        canvas.text(text, top, px, DWRITE_FONT_WEIGHT_NORMAL, align, TooWide::Shrink)
+        canvas.text(text, top, px, REGULAR, align, TooWide::Shrink)
     }
 
     /// The widget without its halo, as drawing commands.
@@ -132,7 +154,8 @@ impl Pen {
             d2d.BeginDraw();
             // ClearType needs an opaque background.
             d2d.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let painted = Canvas { pen: self, d2d, brush, left: 0.0, width }.paint(content, height, look);
+            let (family, tight) = (self.family(&look.family), matches!(content, Content::Clock { .. }));
+            let painted = Canvas { pen: self, d2d, brush, left: 0.0, width, family, weight: look.weight, tight }.paint(content, height, look);
             let ended = d2d.EndDraw(None, None);
             d2d.SetTarget(None::<&ID2D1Image>);
             painted.and(ended)?;
@@ -178,18 +201,16 @@ fn compose(d2d: &ID2D1DeviceContext, picture: &ID2D1CommandList, halo: &[(f32, f
 
 impl Canvas<'_> {
     fn paint(&self, content: &Content, height: f32, look: &Look) -> Result<()> {
-        use DWRITE_FONT_WEIGHT_NORMAL as NORMAL;
-        let (px, align) = (look.px, look.align);
+        let (px, align, weight) = (look.px, look.align, look.weight);
         let line = LINE * px;
         // Content sits in the middle of the box.
         let top = |total: f32| (height - total) / 2.0;
         let quiet = |text: &str| {
             self.fade(0.7);
-            self.text(text, top(line), px, NORMAL, align, TooWide::Shrink)
+            self.text(text, top(line), px, weight, align, TooWide::Shrink)
         };
         match content {
-            Content::Clock { text } => self.text(text, top(line), px, DWRITE_FONT_WEIGHT_LIGHT, align, TooWide::Shrink),
-            Content::Date { text } => self.text(text, top(line), px, NORMAL, align, TooWide::Shrink),
+            Content::Clock { text } | Content::Date { text } => self.text(text, top(line), px, weight, align, TooWide::Shrink),
             Content::System { cpu_pct, mem_pct } => {
                 let (to_bar, to_next) = (line + 0.18 * px, (TRACK + 0.42) * px);
                 let y = top(2.0 * to_bar + to_next + TRACK * px);
@@ -214,9 +235,9 @@ impl Canvas<'_> {
             Content::NothingPlaying => quiet("Nothing playing"),
             Content::NowPlaying { title, artist, progress } => {
                 let y = top(line * 1.8 + (0.5 + TRACK) * px);
-                self.text(title, y, px, DWRITE_FONT_WEIGHT_SEMI_BOLD, align, TooWide::CutOff)?;
+                self.text(title, y, px, look.title_weight, align, TooWide::CutOff)?;
                 self.fade(0.85);
-                self.text(artist, y + line, 0.8 * px, NORMAL, align, TooWide::CutOff)?;
+                self.text(artist, y + line, 0.8 * px, weight, align, TooWide::CutOff)?;
                 self.bar(*progress, y + line * 1.8 + 0.5 * px, px);
                 Ok(())
             }
@@ -253,39 +274,44 @@ impl Canvas<'_> {
         self.block(0.0, top, self.width * f32::from(pct) / 100.0, height, height / 2.0);
     }
 
-    /// A label on the left and its value on the right.
+    /// A label on the left and its value on the right, both smaller when they would touch.
     fn row(&self, label: &str, value: &str, top: f32, px: f32) -> Result<()> {
-        self.text(label, top, px, DWRITE_FONT_WEIGHT_NORMAL, AnchorX::Left, TooWide::Shrink)?;
-        self.text(value, top, px, DWRITE_FONT_WEIGHT_NORMAL, AnchorX::Right, TooWide::Shrink)
+        let width = |text: &str| -> Result<f32> {
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            Ok(self.lay_out(&wide, px, self.weight, AnchorX::Left, TooWide::Shrink)?.1)
+        };
+        let smaller = fitting(px, width(label)? + width(value)? + ROW_GAP * px, self.width);
+        let top = top + LINE * (px - smaller) / 2.0;
+        self.text(label, top, smaller, self.weight, AnchorX::Left, TooWide::Shrink)?;
+        self.text(value, top, smaller, self.weight, AnchorX::Right, TooWide::Shrink)
     }
 
     /// One line of text across the widget.
-    fn text(&self, text: &str, top: f32, px: f32, weight: DWRITE_FONT_WEIGHT, align: AnchorX, too_wide: TooWide) -> Result<()> {
+    fn text(&self, text: &str, top: f32, px: f32, weight: u16, align: AnchorX, too_wide: TooWide) -> Result<()> {
         let wide: Vec<u16> = text.encode_utf16().collect();
-        let mut layout = self.lay_out(&wide, px, weight, align, too_wide)?;
-        let mut size = DWRITE_TEXT_METRICS::default();
+        let (mut layout, width) = self.lay_out(&wide, px, weight, align, too_wide)?;
         let mut at = D2D1_ELLIPSE::default().point;
         (at.X, at.Y) = (self.left, top);
-        // SAFETY: Direct2D drawing between BeginDraw and EndDraw (see `Pen::record`).
-        unsafe {
-            layout.GetMetrics(&mut size)?;
-            if too_wide == TooWide::Shrink && size.widthIncludingTrailingWhitespace > self.width {
-                let smaller = px * self.width / size.widthIncludingTrailingWhitespace;
-                layout = self.lay_out(&wide, smaller, weight, align, too_wide)?;
-                at.Y += LINE * (px - smaller) / 2.0;
-            }
-            self.d2d.DrawTextLayout(at, &layout, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        let smaller = fitting(px, width, self.width);
+        if too_wide == TooWide::Shrink && smaller < px {
+            layout = self.lay_out(&wide, smaller, weight, align, too_wide)?.0;
+            at.Y += LINE * (px - smaller) / 2.0;
         }
+        // SAFETY: Direct2D drawing between BeginDraw and EndDraw (see `Pen::record`).
+        unsafe { self.d2d.DrawTextLayout(at, &layout, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE) };
         Ok(())
     }
 
-    fn lay_out(&self, text: &[u16], px: f32, weight: DWRITE_FONT_WEIGHT, align: AnchorX, too_wide: TooWide) -> Result<IDWriteTextLayout> {
+    /// `text` on one line, and how wide it is when nothing is cut off.
+    fn lay_out(&self, text: &[u16], px: f32, weight: u16, align: AnchorX, too_wide: TooWide) -> Result<(IDWriteTextLayout, f32)> {
         let dwrite = &self.pen.dwrite;
         let all = DWRITE_TEXT_RANGE { startPosition: 0, length: text.len() as u32 };
-        // SAFETY: DirectWrite calls on objects made here; the family name is a static literal.
+        let weight = DWRITE_FONT_WEIGHT(weight.into());
+        let mut size = DWRITE_TEXT_METRICS::default();
+        // SAFETY: DirectWrite calls on objects made here; the family name outlives them.
         unsafe {
             let format =
-                dwrite.CreateTextFormat(self.pen.family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, w!(""))?;
+                dwrite.CreateTextFormat(&self.family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, w!(""))?;
             format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, LINE * px, BASELINE * px)?;
             format.SetTextAlignment(match align {
@@ -299,12 +325,18 @@ impl Canvas<'_> {
             }
             let layout = dwrite.CreateTextLayout(text, &format, self.width, LINE * px)?;
             layout.SetTypography(&self.pen.figures, all)?;
-            if weight == DWRITE_FONT_WEIGHT_LIGHT {
-                layout.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(0.0, -0.02 * px, 0.0, all)?; // the clock's big digits
+            if self.tight {
+                layout.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(0.0, -0.02 * px, 0.0, all)?;
             }
-            Ok(layout)
+            layout.GetMetrics(&mut size)?;
+            Ok((layout, size.widthIncludingTrailingWhitespace))
         }
     }
+}
+
+/// The font size at which a line that is `wide` at `px` fits in `room`.
+fn fitting(px: f32, wide: f32, room: f32) -> f32 {
+    if wide > room { px * room / wide } else { px }
 }
 
 #[cfg(test)]

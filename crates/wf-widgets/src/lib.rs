@@ -9,7 +9,7 @@ mod rules;
 mod snap;
 
 pub use content::{BAR_STEPS, Content, bars, next_clock_wake, percent, progress, speed};
-pub use layout::{Area, anchor, font_px, resolve, set_font_size};
+pub use layout::{Area, Line, anchor, font_px, font_weight, resolve, set_font_size};
 pub use rules::{Conditions, Needs, monitor_for, needs, runs};
 pub use snap::{Corner, Guide, MARGIN, Resized, SNAP_PX, Snapped, drag_corner, drag_move};
 pub use wf_fit::{Rect, Size};
@@ -34,6 +34,8 @@ pub fn new_widget<'a>(
         width,
         height,
         font_size: kind.default_font_size(),
+        font_family: String::new(),
+        font_weight: 0,
         color: "#ffffff".into(),
         opacity: 1.0,
     }

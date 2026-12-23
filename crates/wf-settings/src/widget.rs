@@ -11,6 +11,8 @@ pub const FONT_RANGE: (f32, f32) = (12.0, 240.0);
 pub const OPACITY_RANGE: (f32, f32) = (0.2, 1.0);
 /// Largest size or distance from an edge, in 96-dpi units.
 const MAX_LENGTH: f32 = 16384.0;
+/// Most characters in a font family name.
+const MAX_FAMILY: usize = 64;
 const WHITE: &str = "#ffffff";
 
 /// What a widget shows.
@@ -37,6 +39,15 @@ impl WidgetKind {
             Self::Date => 40.0,
             Self::NowPlaying => 28.0,
             Self::System | Self::Network | Self::Battery | Self::Visualizer => 26.0,
+        }
+    }
+
+    /// Font weight (100 to 900) of a widget that names none: what it had before weights could
+    /// be chosen.
+    pub fn default_font_weight(self) -> u16 {
+        match self {
+            Self::Clock => 300,
+            _ => 400,
         }
     }
 
@@ -111,6 +122,13 @@ pub struct Widget {
     /// Unused by the visualizer.
     #[serde(default = "unset", deserialize_with = "number")]
     pub font_size: f32,
+    /// A font family installed on the PC; empty means the app's own. A missing one is kept and
+    /// drawn with the app's own.
+    #[serde(default, deserialize_with = "crate::or_default")]
+    pub font_family: String,
+    /// 100 (thin) to 900 (black) in hundreds; 0 means [`WidgetKind::default_font_weight`].
+    #[serde(default, deserialize_with = "weight")]
+    pub font_weight: u16,
     /// `#rrggbb`, lower case.
     #[serde(default)]
     pub color: String,
@@ -135,6 +153,9 @@ impl Widget {
         };
         fix(&mut self.width, min.0, MAX_LENGTH, default.0);
         fix(&mut self.height, min.1, MAX_LENGTH, default.1);
+        let family: String = self.font_family.chars().filter(|c| !c.is_control()).collect();
+        self.font_family = family.trim().chars().take(MAX_FAMILY).collect::<String>().trim_end().into();
+        self.font_weight = tidy_weight(self.font_weight.into());
         self.color = self.color.trim().to_lowercase();
         let hex = self.color.strip_prefix('#').unwrap_or_default();
         if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -195,4 +216,14 @@ fn unset() -> f32 {
 /// A number, or `null`, which is how JSON writers (ours and JavaScript's) spell NaN and infinity.
 fn number<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
     Ok(Option::<f32>::deserialize(d)?.unwrap_or_else(unset))
+}
+
+/// 0 (the kind's own) or the nearest hundred from 100 to 900.
+fn tidy_weight(v: f64) -> u16 {
+    if v.is_finite() && v > 0.0 { ((v / 100.0).round() * 100.0).clamp(100.0, 900.0) as u16 } else { 0 }
+}
+
+/// A weight; anything that is not a number means the kind's own.
+fn weight<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+    Ok(tidy_weight(crate::or_default::<_, Option<f64>>(d)?.unwrap_or(0.0)))
 }

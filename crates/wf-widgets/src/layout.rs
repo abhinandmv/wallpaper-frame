@@ -107,6 +107,25 @@ pub fn font_px(w: &Widget, r: Rect, area: &Area) -> f32 {
     w.font_size * fit.min(area.scale() as f32)
 }
 
+/// A line of text in a widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Line {
+    /// Everything but a title.
+    Body,
+    /// The song title of a now-playing widget.
+    Title,
+}
+
+/// Font weight (100 to 900) `w` draws `line` with: its own, else its kind's. A title is 200
+/// heavier than the rest, as far as weights go.
+pub fn font_weight(w: &Widget, line: Line) -> u16 {
+    let body = if w.font_weight == 0 { w.kind.default_font_weight() } else { w.font_weight.clamp(100, 900) };
+    match line {
+        Line::Body => body,
+        Line::Title => (body + 200).min(900),
+    }
+}
+
 /// Changes the font size and scales the box with it. The box grows from the side the widget is
 /// anchored to, since only its size changes. Does nothing to the visualizer, which has no text.
 pub fn set_font_size(w: &mut Widget, size: f32) {

@@ -26,7 +26,12 @@ fn layout_follows_dpi_and_stays_above_the_taskbar() {
     let w = Widget { y: 5000.0, color: "#102030".into(), opacity: 0.5, ..at(0.0) };
     let (r, look) = layout(&w, &monitor(144, 60));
     assert_eq!((r.width, r.height, r.y + r.height), (312, 78, 1080 - 60), "relative to the monitor");
-    assert_eq!(look, Look { px: 39.0, scale: 1.5, align: AnchorX::Center, rgb: 0x10_2030, opacity: 0.5 });
+    let plain = Look { px: 39.0, scale: 1.5, align: AnchorX::Center, family: String::new(), weight: 400, title_weight: 600, rgb: 0x10_2030, opacity: 0.5 };
+    assert_eq!(look, plain);
+    // A font or weight is part of the look, so choosing one redraws the widget, and only it.
+    let chosen = Widget { font_family: "Bahnschrift".into(), font_weight: 800, ..w.clone() };
+    assert_eq!(layout(&chosen, &monitor(144, 60)), (r, Look { family: "Bahnschrift".into(), weight: 800, title_weight: 900, ..plain }));
+    assert_eq!(layout(&Widget { kind: WidgetKind::Clock, ..w }, &monitor(144, 60)).1.weight, 300);
 }
 
 #[test]
@@ -127,8 +132,8 @@ fn the_date_is_weekday_day_and_month_without_a_year() {
 fn every_kind_draws_on_a_real_device_only_inside_its_surface() {
     let Ok(gpu) = Gpu::new(wf_quality::GpuPolicy::Auto) else { return eprintln!("no graphics device; skipped") };
     let pen = draw::Pen::new().unwrap();
-    let look = Look { px: 26.0, scale: 1.0, align: AnchorX::Left, rgb: 0xff_ffff, opacity: 0.8 };
-    for content in [
+    let px = 26.0;
+    let contents = [
         Content::Clock { text: "10:41".into() },
         Content::Date { text: "Wednesday 23 December".into() },
         Content::System { cpu_pct: 0, mem_pct: 100 },
@@ -138,9 +143,38 @@ fn every_kind_draws_on_a_real_device_only_inside_its_surface() {
         Content::NowPlaying { title: "A title much too long for the box it is in".repeat(3), artist: String::new(), progress: 38 },
         Content::NothingPlaying,
         Content::Visualizer { bars: vec![32; BARS] },
-    ] {
-        pen.record(&gpu, (260.0, 110.0), &look, &content).unwrap_or_else(|e| panic!("{content:?}: {e}"));
+    ];
+    // The app's own font, wide and narrow ones, one with only one weight, and one that isn't there.
+    for family in ["", "Verdana", "Impact", "Courier New", "Segoe Script", "No Such Font"] {
+        for (weight, align) in [(100, AnchorX::Left), (400, AnchorX::Center), (900, AnchorX::Right)] {
+            let look = Look { px, scale: 1.0, align, family: family.into(), weight, title_weight: 900, rgb: 0xff_ffff, opacity: 0.8 };
+            for content in &contents {
+                // The smallest box of the narrowest kind: every line has to shrink or be cut off.
+                let (width, height) = WidgetKind::Clock.min_size(px);
+                let drawn = pen.record(&gpu, (width, height), &look, content).unwrap_or_else(|e| panic!("{family} {content:?}: {e}"));
+                // SAFETY: asks our own context how far a finished recording reaches.
+                let ink = unsafe { gpu.d2d().GetImageLocalBounds(&drawn) }.unwrap();
+                // Letters may lean over the edge a little; the surface has `draw::pad` around the box for that.
+                let lean = 0.3 * px;
+                assert!(ink.left >= -lean && ink.right <= width + lean, "{family} {weight} {content:?}: {} to {} of {width}", ink.left, ink.right);
+            }
+        }
     }
+}
+
+#[test]
+fn an_unknown_font_draws_like_no_font_and_weights_change_the_text() {
+    let Ok(gpu) = Gpu::new(wf_quality::GpuPolicy::Auto) else { return eprintln!("no graphics device; skipped") };
+    let pen = draw::Pen::new().unwrap();
+    let reach = |family: &str, weight| {
+        let look = Look { px: 40.0, scale: 1.0, align: AnchorX::Left, family: family.into(), weight, title_weight: weight, rgb: 0, opacity: 1.0 };
+        let drawn = pen.record(&gpu, (2000.0, 60.0), &look, &Content::Date { text: "Wednesday 23 December".into() }).unwrap();
+        // SAFETY: asks our own context how far a finished recording reaches.
+        unsafe { gpu.d2d().GetImageLocalBounds(&drawn) }.unwrap().right
+    };
+    assert_eq!(reach("No Such Font", 400), reach("", 400));
+    assert_ne!(reach("Courier New", 400), reach("", 400));
+    assert!(reach("", 700) > reach("", 400) && reach("", 400) > reach("", 300), "bolder text is wider");
 }
 
 #[test]

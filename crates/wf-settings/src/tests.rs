@@ -551,6 +551,8 @@ fn widgets_round_trip_with_the_agreed_json_names() {
             width: 3000.0,
             height: 1500.0,
             font_size: 33.3,
+            font_family: "Bahnschrift".into(),
+            font_weight: 700,
             color: "#12abef".into(),
             opacity: 0.7,
         })
@@ -563,7 +565,7 @@ fn widgets_round_trip_with_the_agreed_json_names() {
     for (w, (_, name)) in json["widgets"].as_array().unwrap().iter().zip(kinds) {
         assert_eq!(w["kind"], name);
         assert_eq!((&w["anchor_x"], &w["anchor_y"]), (&"right".into(), &"center".into()));
-        assert_eq!(w.as_object().unwrap().len(), 13);
+        assert_eq!(w.as_object().unwrap().len(), 15);
     }
 }
 
@@ -624,6 +626,31 @@ fn missing_and_out_of_range_widget_values_are_corrected() {
         s.tidy();
         assert_eq!(s.widgets[0].color, "#ffffff", "{bad}");
     }
+}
+
+#[test]
+fn widgets_without_a_font_keep_their_own_and_bad_ones_are_corrected() {
+    let got = widgets_from(
+        r##"[ { "kind": "clock" },
+            { "kind": "date", "font_family": "  Comic Sans MS\t\u0000 ", "font_weight": 700 },
+            { "kind": "date", "font_family": 7, "font_weight": "bold" },
+            { "kind": "date", "font_family": "No Such Font", "font_weight": 449.9 },
+            { "kind": "date", "font_weight": 451 },
+            { "kind": "date", "font_weight": 20 },
+            { "kind": "date", "font_weight": 1e9 },
+            { "kind": "date", "font_weight": -300 },
+            { "kind": "date", "font_weight": null } ]"##,
+    );
+    let fonts: Vec<(&str, u16)> = got.iter().map(|w| (w.font_family.as_str(), w.font_weight)).collect();
+    let expected =
+        [("", 0), ("Comic Sans MS", 700), ("", 0), ("No Such Font", 400), ("", 500), ("", 100), ("", 900), ("", 0), ("", 0)];
+    assert_eq!(fonts, expected, "an old file, and one widget per mistake");
+    assert_eq!((WidgetKind::Clock.default_font_weight(), WidgetKind::NowPlaying.default_font_weight()), (300, 400));
+
+    let mut s = Settings { widgets: got, ..Settings::default() };
+    (s.widgets[0].font_family, s.widgets[0].font_weight) = (format!(" {}\n", "é ".repeat(40)), 1234);
+    s.tidy();
+    assert_eq!((s.widgets[0].font_family.as_str(), s.widgets[0].font_weight), ("é ".repeat(32).trim_end(), 900));
 }
 
 #[test]

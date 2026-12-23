@@ -15,7 +15,7 @@ use windows::core::{PCWSTR, w};
 use wf_media::{MediaWatcher, NowPlaying, Playback};
 use wf_pause::Verdict;
 use wf_system::stats::{Battery, Readings, Sampler, Want};
-use wf_widgets::{Area, Conditions, Content, Needs, Rect, Size, Widget, WidgetKind};
+use wf_widgets::{Area, Conditions, Content, Line, Needs, Rect, Size, Widget, WidgetKind};
 
 use crate::desktop;
 use crate::gpu::{Gpu, Overlay, OverlayRoot};
@@ -316,7 +316,17 @@ fn layout(w: &Widget, m: &Monitor) -> (Rect, Look) {
     };
     let rect = wf_widgets::resolve(w, &area);
     let rgb = u32::from_str_radix(w.color.trim_start_matches('#'), 16).unwrap_or(0xff_ffff);
-    (rect, Look { px: wf_widgets::font_px(w, rect, &area), scale: area.scale, align: w.anchor_x, rgb, opacity: w.opacity })
+    let look = Look {
+        px: wf_widgets::font_px(w, rect, &area),
+        scale: area.scale,
+        align: w.anchor_x,
+        family: w.font_family.clone(),
+        weight: wf_widgets::font_weight(w, Line::Body),
+        title_weight: wf_widgets::font_weight(w, Line::Title),
+        rgb,
+        opacity: w.opacity,
+    };
+    (rect, look)
 }
 
 /// What is going on around widgets on a monitor, from the UI's decision for it.

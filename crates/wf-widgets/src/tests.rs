@@ -35,6 +35,21 @@ fn inside(r: Rect, a: &Area) -> bool {
 // ---- sizes ----
 
 #[test]
+fn weights_are_the_old_ones_until_one_is_chosen() {
+    for kind in KINDS {
+        let mut w = widget(kind);
+        let body = if kind == WidgetKind::Clock { 300 } else { 400 };
+        assert_eq!((font_weight(&w, Line::Body), font_weight(&w, Line::Title)), (body, body + 200), "{kind:?}");
+        for (chosen, title) in [(100, 300), (500, 700), (700, 900), (800, 900), (900, 900)] {
+            w.font_weight = chosen;
+            assert_eq!((font_weight(&w, Line::Body), font_weight(&w, Line::Title)), (chosen, title), "{kind:?}");
+        }
+        w.font_weight = 5000; // never tidied
+        assert_eq!(font_weight(&w, Line::Title), 900);
+    }
+}
+
+#[test]
 fn default_and_minimum_sizes_match_the_prototype() {
     use WidgetKind::*;
     for (kind, font, w, h) in [
