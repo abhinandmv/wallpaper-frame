@@ -275,6 +275,11 @@ resolution and wallpaper.
  └──────────────────────────────┘                           └───────────────────────────────┘
 ```
 
+Desktop widgets are drawn by the worker on one see-through window per monitor, between the
+wallpaper and the icons. Each has its own small surface, redrawn only when what it shows changes.
+They stop while nobody can see them (locked, display off, a fullscreen app on that monitor); with
+no widgets there is no window and no sampling.
+
 Messages are a little-endian `u32` length plus a JSON body. State-bearing commands are
 remembered and replayed to every new worker, so a restart is invisible.
 
@@ -407,6 +412,8 @@ The project site (`docs/index.html`) is served by GitHub Pages from the `docs` f
 - A few scene features are approximated: some particle modules aren't simulated (the scene loads
   with a warning), shaders using `MORPHING_MODIFIERS` aren't supported, and about 0.2% of stock
   shaders don't translate.
+- Desktop widgets keep clear of the taskbar only at the bottom of the screen, and a changed PC
+  time or regional format shows on them within a minute.
 - Windows only, x64 only.
 
 ## Contributing
