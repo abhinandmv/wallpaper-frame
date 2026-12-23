@@ -388,6 +388,13 @@ fn serves_ui_assets_with_mime_types_and_blocks_traversal() {
         assert_eq!(r.header("Content-Type"), Some(mime), "{path}");
         assert!(!r.body.is_empty());
     }
+    // Every script and style the page asks for is embedded.
+    let page = include_str!("../ui/index.html");
+    let files: Vec<&str> = page.split(['"']).filter(|s| s.ends_with(".js") || s.ends_with(".css")).collect();
+    assert!(files.len() >= 2, "{files:?}");
+    for file in files {
+        assert_eq!(serve(&format!("{base}/{file}"), &empty, &tmp).status, 200, "{file}");
+    }
     assert_eq!(route(base), route(&format!("{base}/index.html")));
     for bad in ["/..%2f..%2fCargo.toml", "/thumb/..%2fsecret", "/thumb/a%5cb", "/%2e%2e/x", "/thumb/c:x", "/thumb/.hidden", "/thumb/"] {
         assert_eq!(serve(&format!("{base}{bad}"), &empty, &tmp).status, 400, "{bad}");
