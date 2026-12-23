@@ -77,7 +77,7 @@ and settings**; even then the wallpapers go to the Recycle Bin, not straight awa
 
 - Everything the Library shows lives in one folder: **`wallpapers`, next to the app** (for an
   install, `%LOCALAPPDATA%\Programs\wallpaper frame\wallpapers`). Nothing else on your PC is
-  scanned. **Settings > Wallpaper folder > Change folder…** points it anywhere else.
+  scanned. **Settings > Wallpaper folder > Change…** points it anywhere else.
 - **Add wallpapers…** (Library page or tray), or dropping files onto the window, copies videos,
   pictures, GIFs and web pages into it, leaving the originals where they were. `.zip` and `.7z`
   files are unpacked into it. A name that is already taken gets ` (2)`, ` (3)`…
@@ -91,7 +91,7 @@ and settings**; even then the wallpapers go to the Recycle Bin, not straight awa
 
 ### Wallpaper Engine and the Steam Workshop
 
-- **Workshop > Installed** lists every Workshop wallpaper Steam has downloaded, including new
+- **Discover > Installed from Steam** lists every Workshop wallpaper Steam has downloaded, including new
   subscriptions, with an **All / Copied / Not copied** filter.
 - **Copy all**, or tick the ones you want and **Copy selected**, to keep copies in your
   wallpapers folder (`wallpapers\Workshop\<id>`). Copied wallpapers show in the Library and keep
@@ -100,11 +100,11 @@ and settings**; even then the wallpapers go to the Recycle Bin, not straight awa
   it. Nothing is copied unless you ask.
 - When Wallpaper Engine has wallpapers you haven't copied, the Library shows a banner with
   **Copy all** and **Choose…**. The **×** hides it until something new arrives.
-- **Workshop > Browse** searches the Steam Workshop. Subscribing hands the item to your Steam
+- **Discover > Steam Workshop** searches the Steam Workshop. Subscribing hands the item to your Steam
   client; wallpaper frame never downloads Workshop content itself.
-- Without Steam or Wallpaper Engine, the Workshop page says what's missing. Your own videos,
+- Without Steam or Wallpaper Engine, the Discover page says what's missing. Your own videos,
   images, GIFs, web pages, Live2D models and online pictures work without either.
-- **Online** searches free pictures from Wallhaven, NASA and Wikimedia Commons, with progress
+- **Discover > Free pictures** searches free pictures from Wallhaven, NASA and Wikimedia Commons, with progress
   and cancel. Downloads land in `Downloads` inside your wallpaper folder.
 
 ### Per-wallpaper settings
@@ -410,7 +410,7 @@ The project site (`docs/index.html`) is served by GitHub Pages from the `docs` f
   updates aren't set up. Install new versions with the installer from the release page.
 - The installer isn't code-signed, so SmartScreen warns on first run.
 - Workshop copies don't refresh on their own when Steam updates the original; select the
-  wallpaper on Workshop > Installed and use **Copy selected** to refresh it.
+  wallpaper on Discover > Installed from Steam and use **Copy selected** to refresh it.
 - Live2D has only been tested with synthetic models so far. Glue, blend shapes and deformer
   multiply/screen colours are not applied yet.
 - A few scene features are approximated: some particle modules aren't simulated (the scene loads

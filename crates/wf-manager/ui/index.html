@@ -8,15 +8,18 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<nav class="rail" aria-label="Pages">
+<header class="bar">
   <div class="brand"><img src="icon.svg" alt=""><span>wallpaper frame</span></div>
-  <div id="nav-main"></div>
-  <div class="rail-sep" role="separator"></div>
-  <div id="nav-online"></div>
-  <div class="rail-foot"><button class="btn pause-btn" id="pause"></button></div>
-</nav>
-<main id="main" aria-live="polite"></main>
+  <nav id="nav" aria-label="Pages"></nav>
+  <div class="end" id="end"></div>
+</header>
+<main id="main"></main>
 <div class="toasts" id="toasts" role="status"></div>
+<script src="desktop.js"></script>
+<script src="library.js"></script>
+<script src="discover.js"></script>
+<script src="playlists.js"></script>
+<script src="settings.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

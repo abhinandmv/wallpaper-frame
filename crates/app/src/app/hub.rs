@@ -200,6 +200,7 @@ impl App {
         State {
             items: self.infos.iter().map(|i| manage::with_values(i.clone(), s)).collect(),
             monitors: wf_manager::monitors(),
+            shown: manage::shown_ids(&self.monitors.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), &self.shown, &self.catalog),
             settings: manage::to_page(s, &self.catalog, &self.fill()),
             library_folder: s.library_dir().to_string_lossy().into_owned(),
             workshop: self.workshop_infos.iter().map(|i| manage::with_values(i.clone(), s)).collect(),
@@ -402,6 +403,10 @@ impl App {
             Effect::Save => self.save(),
             Effect::Rescan => self.rescan(),
             Effect::Wallpaper { path, key } => self.set_wallpaper(path, &key),
+            Effect::Next(monitor) => match monitor {
+                Some(m) => self.next_on(&m),
+                None => self.next(),
+            },
             Effect::Recycle { path, id } => {
                 if self.shown.iter().flatten().any(|s| Path::new(s).starts_with(&path)) {
                     return Err("That wallpaper is showing right now. Choose another one first.".into());

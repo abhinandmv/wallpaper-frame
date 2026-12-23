@@ -135,6 +135,11 @@ impl Playlists {
         moved
     }
 
+    /// Moves one screens key's playlist on right away; false when it has none.
+    pub fn skip(&mut self, key: &str, rng: &mut Rng, now: Instant) -> bool {
+        self.cursors.get_mut(key).map(|c| c.advance(rng, now)).is_some()
+    }
+
     pub fn next_due(&self) -> Option<Instant> {
         self.cursors.values().map(|c| c.next_at).min()
     }
@@ -210,6 +215,8 @@ mod tests {
         assert!(p.tick(&mut rng, t0 + Duration::from_secs(61), true), "Next skips the wait");
         assert_eq!(p.current("DISPLAY1").as_deref(), Some("w2.mp4"));
 
+        assert!(!p.skip("DISPLAY2", &mut rng, t0), "no playlist there");
+        assert!(p.skip("DISPLAY1", &mut rng, t0) && p.skip("DISPLAY1", &mut rng, t0) && p.skip("DISPLAY1", &mut rng, t0));
         p.sync(&s, &mut rng, t0); // unchanged settings keep the position
         assert_eq!(p.current("DISPLAY1").as_deref(), Some("w2.mp4"));
         s.screen_mut("DISPLAY1").playlist = None;
