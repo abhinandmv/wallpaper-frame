@@ -9,8 +9,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, MapWindowPoints};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, EnumChildWindows, EnumWindows, FindWindowExW, FindWindowW, GW_HWNDNEXT, GetClassNameW,
-    GetForegroundWindow, GetTopWindow, GetWindow, HWND_TOP, SMTO_NORMAL, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE,
+    CreateWindowExW, EnumChildWindows, EnumWindows, FindWindowExW, FindWindowW, GW_HWNDNEXT, GWL_EXSTYLE,
+    GetClassNameW, GetForegroundWindow, GetTopWindow, GetWindow, GetWindowLongW, HWND_TOP, SMTO_NORMAL, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SendMessageTimeoutW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TRANSPARENT,
 };
@@ -133,6 +133,9 @@ fn create(target: Target, screen: RECT, hosts_children: bool, widget: bool) -> O
     if widget {
         ex.0 |= WS_EX_TRANSPARENT.0;
     }
+    // Straight under the icons, or for wallpapers under the widgets there, so they stay covered
+    // by neither for a moment.
+    let above = if widget { target.behind } else { last_widget(target).or(target.behind) };
     // SAFETY: creates our own window of the class registered by `tray::create_window`, as a
     // child of a live Explorer window, then places and shows it.
     unsafe {
@@ -153,12 +156,39 @@ fn create(target: Target, screen: RECT, hosts_children: bool, widget: bool) -> O
             None,
         )
         .ok()?;
-        if let Some(icons) = target.behind {
-            let _ = SetWindowPos(hwnd, Some(icons), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if let Some(above) = above {
+            let _ = SetWindowPos(hwnd, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
         let _ = ShowWindow(hwnd, SW_SHOWNA);
         Some(hwnd)
     }
+}
+
+/// The front window of the wallpaper layer: right under the icons when they share a parent.
+fn front(target: Target) -> windows::core::Result<HWND> {
+    // SAFETY: read-only Z-order lookup.
+    unsafe {
+        match target.behind {
+            Some(icons) => GetWindow(icons, GW_HWNDNEXT),
+            None => GetTopWindow(Some(target.parent)),
+        }
+    }
+}
+
+/// The last of the widget windows in front of the wallpapers, if any.
+fn last_widget(target: Target) -> Option<HWND> {
+    let mut last = None;
+    let mut next = front(target);
+    while let Ok(h) = next
+        && class_of(h) == "WallpaperFrameSurface"
+        // SAFETY: read-only style and Z-order lookups.
+        && unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32 & WS_EX_TRANSPARENT.0 != 0
+    {
+        last = Some(h);
+        // SAFETY: as above.
+        next = unsafe { GetWindow(h, GW_HWNDNEXT) };
+    }
+    last
 }
 
 /// Clicking the desktop can lift our window above the icon view when they share a parent.
@@ -184,10 +214,7 @@ pub fn keep_behind_icons(child: HWND, target: Target) {
 pub fn keep_in_front(layers: &[HWND], target: Target) {
     // SAFETY: Z-order walk among the parent's children, and moves of our own windows.
     unsafe {
-        let mut next = match target.behind {
-            Some(icons) => GetWindow(icons, GW_HWNDNEXT),
-            None => GetTopWindow(Some(target.parent)),
-        };
+        let mut next = front(target);
         let mut leading = 0;
         while let Ok(h) = next
             && layers.contains(&h)

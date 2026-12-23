@@ -68,12 +68,38 @@ impl Drop for Surface {
     }
 }
 
+/// Where the [`Overlay`]s of one widget window hang.
+pub struct OverlayRoot {
+    _target: IDCompositionTarget,
+    visual: IDCompositionVisual,
+}
+
 /// A small see-through picture inside a widget window: its own swap chain, placed by offset,
-/// so redrawing it touches nothing else.
+/// so redrawing it touches nothing else. Adding, moving and dropping one shows at the next
+/// [`Gpu::commit`].
 pub struct Overlay {
     swap: IDXGISwapChain1,
-    _target: IDCompositionTarget,
-    _visual: IDCompositionVisual,
+    visual: IDCompositionVisual,
+    root: IDCompositionVisual,
+}
+
+impl Overlay {
+    pub fn move_to(&self, x: i32, y: i32) -> Result<()> {
+        // SAFETY: property changes on our own visual.
+        unsafe {
+            self.visual.SetOffsetX2(x as f32)?;
+            self.visual.SetOffsetY2(y as f32)
+        }
+    }
+}
+
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        // SAFETY: takes our visual out of the tree it was added to.
+        unsafe {
+            let _ = self.root.RemoveVisual(&self.visual);
+        }
+    }
 }
 
 /// Bitmap properties for a premultiplied BGRA bitmap with `options`.
@@ -157,8 +183,25 @@ impl Gpu {
         }
     }
 
-    /// A see-through `width` x `height` picture at (`x`, `y`) inside `hwnd`.
-    pub fn overlay(&self, hwnd: HWND, x: i32, y: i32, width: u32, height: u32) -> Result<Overlay> {
+    /// Prepares the widget window `hwnd` for overlays.
+    pub fn overlay_root(&self, hwnd: HWND) -> Result<OverlayRoot> {
+        // SAFETY: COM calls creating resources bound to our own window.
+        unsafe {
+            let target = self.dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let visual = self.dcomp.CreateVisual()?;
+            target.SetRoot(&visual)?;
+            Ok(OverlayRoot { _target: target, visual })
+        }
+    }
+
+    /// Shows added, moved and dropped overlays, all at once.
+    pub fn commit(&self) -> Result<()> {
+        // SAFETY: applies pending changes to our own visuals.
+        unsafe { self.dcomp.Commit() }
+    }
+
+    /// A see-through `width` x `height` picture at (`x`, `y`), in front of the others on `root`.
+    pub fn overlay(&self, root: &OverlayRoot, (x, y): (i32, i32), (width, height): (u32, u32)) -> Result<Overlay> {
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: width.max(1),
             Height: height.max(1),
@@ -171,17 +214,16 @@ impl Gpu {
             AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
             ..Default::default()
         };
-        // SAFETY: COM calls creating resources bound to our own window.
+        // SAFETY: COM calls creating resources under our own visual.
         unsafe {
             let swap = self.factory.CreateSwapChainForComposition(&self.device, &desc, None)?;
-            let target = self.dcomp.CreateTargetForHwnd(hwnd, true)?;
             let visual = self.dcomp.CreateVisual()?;
             visual.SetContent(&swap)?;
-            visual.SetOffsetX2(x as f32)?;
-            visual.SetOffsetY2(y as f32)?;
-            target.SetRoot(&visual)?;
-            self.dcomp.Commit()?;
-            Ok(Overlay { swap, _target: target, _visual: visual })
+            // With no reference visual, "above: false" means in front of all of them.
+            root.visual.AddVisual(&visual, false, None::<&IDCompositionVisual>)?;
+            let overlay = Overlay { swap, visual, root: root.visual.clone() };
+            overlay.move_to(x, y)?;
+            Ok(overlay)
         }
     }
 

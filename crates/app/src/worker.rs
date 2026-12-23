@@ -33,6 +33,7 @@ use crate::quality;
 use crate::source::{Playback, Source};
 use crate::system::{self, Monitor};
 use crate::tray::{self, Cmd};
+use crate::widgets::{self, Widgets};
 
 const HOUSEKEEPING_EVERY: Duration = Duration::from_secs(1);
 /// Media Foundation keeps allocating for a moment after a file opens; trim after that.
@@ -48,7 +49,8 @@ struct Changes {
     wallpapers: Vec<(String, Option<String>)>,
     /// `(monitor, wallpaper the values are for, changed values)`.
     properties: Vec<(String, String, Map<String, Value>)>,
-    playback: Vec<(String, Verdict)>,
+    /// `(monitor, verdict, whether widgets on it stop too)`.
+    playback: Vec<(String, Verdict, bool)>,
     paused_all: Option<bool>,
     pings: Vec<u64>,
     shutdown: bool,
@@ -75,7 +77,9 @@ impl Changes {
                 let (Some(entry), Some(changes)) = (entry, changes) else { return Err(format!("bad properties from the UI: {properties}")) };
                 self.properties.push((monitor, entry, changes));
             }
-            Command::SetPlayback { monitor, paused, muted, .. } => self.playback.push((monitor, verdict(paused, muted))),
+            Command::SetPlayback { monitor, paused, muted, widgets_paused } => {
+                self.playback.push((monitor, verdict(paused, muted), widgets_paused));
+            }
             Command::Pause => self.paused_all = Some(true),
             Command::Resume => self.paused_all = Some(false),
             Command::Ping { id } => self.pings.push(id),
@@ -114,6 +118,19 @@ fn playback_for(path: &str, shown: &[Option<String>], verdicts: &[Verdict], sett
     }
 }
 
+/// Whether audio capture and the now-playing watcher run: for playing web pages (both), for
+/// playing scenes that react to sound or have scripts, and for running widgets.
+fn listeners(web: bool, scenes: (bool, bool), widgets: wf_widgets::Needs) -> (bool, bool) {
+    (web || scenes.0 || widgets.audio, web || scenes.1 || widgets.now_playing)
+}
+
+/// Everything about the current song, for a page or scene that missed the changes so far.
+fn song_so_far(media: Option<&wf_media::MediaWatcher>) -> Option<(Vec<wf_web::MediaEvent>, Option<wf_media::NowPlaying>)> {
+    let latest = media?.latest();
+    let all = wf_media::Changes { session: true, ..Default::default() };
+    Some((live::media_events(latest.as_ref(), all), latest))
+}
+
 /// What a monitor reports: nothing, still loading, or playing / paused.
 fn monitor_state(shown: Option<&str>, loading: bool, verdict: Verdict) -> WallpaperState {
     match shown {
@@ -146,8 +163,8 @@ pub struct Worker {
     /// Scenes and models loading on a background thread.
     loading: HashMap<String, Loading>,
     surfaces: Vec<Option<Surface>>,
-    /// Widget window per monitor, in front of the wallpaper windows.
-    widgets: Vec<crate::widgets::Layer>,
+    /// Desktop widgets, in front of the wallpaper windows.
+    widgets: Widgets,
     gpu: Gpu,
     /// Our hidden window: display changes and Explorer restarts arrive here.
     host: HWND,
@@ -159,7 +176,7 @@ pub struct Worker {
     fits: Vec<Fit>,
     /// What the UI wants on each monitor id, and its pause decision for each.
     wants: HashMap<String, String>,
-    decided: HashMap<String, Verdict>,
+    decided: HashMap<String, (Verdict, bool)>,
     paused_all: bool,
     /// Wallpaper shown on each monitor.
     shown: Vec<Option<String>>,
@@ -172,10 +189,12 @@ pub struct Worker {
     reported: HashMap<String, WallpaperState>,
     video_live: bool,
     all_paused: bool,
-    /// System audio for web pages and scenes; only while one plays.
+    /// System audio for web pages, scenes and the visualizer widget; only while one runs.
     capture: Option<wf_audio::LoopbackCapture>,
     next_audio: Instant,
-    /// Now-playing for web pages and scene scripts; only while one plays.
+    /// A web page or scene listens to the audio, not only a widget.
+    pages_listen: bool,
+    /// Now-playing for web pages, scene scripts and widgets; only while one runs.
     media: Option<wf_media::MediaWatcher>,
     next_housekeeping: Instant,
     trim_at: Option<Instant>,
@@ -290,7 +309,7 @@ impl Worker {
             gfx: HashMap::new(),
             loading: HashMap::new(),
             surfaces: Vec::new(),
-            widgets: Vec::new(),
+            widgets: Widgets::default(),
             gpu,
             host,
             link,
@@ -311,6 +330,7 @@ impl Worker {
             all_paused: false,
             capture: None,
             next_audio: Instant::now(),
+            pages_listen: false,
             media: None,
             next_housekeeping: Instant::now(),
             trim_at: None,
@@ -359,7 +379,7 @@ impl Worker {
             }
         }
         let playback = !c.playback.is_empty() || c.paused_all.is_some();
-        self.decided.extend(c.playback);
+        self.decided.extend(c.playback.into_iter().map(|(m, v, hidden)| (m, (v, hidden))));
         if let Some(p) = c.paused_all {
             self.paused_all = p;
         }
@@ -462,10 +482,6 @@ impl Worker {
         for message in problems {
             self.send(Report::Error { message });
         }
-        // shortcut: the widget spike is switched on by an environment variable; settings replace it.
-        if std::env::var_os("WF_WIDGET_SPIKE").is_some() {
-            self.widgets = self.monitors.iter().filter_map(|m| crate::widgets::Layer::new(&self.gpu, target, m.rect)).collect();
-        }
         self.refresh();
     }
 
@@ -473,7 +489,7 @@ impl Worker {
         self.verdicts = self
             .monitors
             .iter()
-            .map(|m| if self.paused_all { Verdict::Pause(Why::Manual) } else { self.decided.get(&m.id).copied().unwrap_or(Verdict::Play) })
+            .map(|m| if self.paused_all { Verdict::Pause(Why::Manual) } else { self.decided.get(&m.id).map_or(Verdict::Play, |d| d.0) })
             .collect();
     }
 
@@ -556,7 +572,7 @@ impl Worker {
         }
         self.shown = shown;
         self.dirty = vec![true; self.monitors.len()];
-        self.update_widgets();
+        self.sync_widgets();
         self.apply_playback(now);
     }
 
@@ -586,9 +602,8 @@ impl Worker {
             match Live::open(what, &path, target, rect, (self.settings.fps_cap, muted), &self.settings.property_values) {
                 Ok(l) => {
                     // Pages that start while now-playing already runs get the current state.
-                    if let Some(m) = &self.media {
-                        let all = wf_media::Changes { session: true, ..Default::default() };
-                        l.send_media(&live::media_events(m.latest().as_ref(), all));
+                    if let Some((events, _)) = song_so_far(self.media.as_ref()) {
+                        l.send_media(&events);
                     }
                     self.lives[i] = Some(l);
                     self.trim_at = Some(Instant::now() + TRIM_AFTER_LOAD);
@@ -667,10 +682,8 @@ impl Worker {
             match result {
                 Ok(mut g) => {
                     g.set_values(&self.settings.property_values); // in case they changed meanwhile
-                    if let Some(m) = &self.media {
-                        let all = wf_media::Changes { session: true, ..Default::default() };
-                        let latest = m.latest();
-                        g.queue_media(&live::media_events(latest.as_ref(), all), latest.as_ref().and_then(|n| n.art.as_ref()));
+                    if let Some((events, now)) = song_so_far(self.media.as_ref()) {
+                        g.queue_media(&events, now.as_ref().and_then(|n| n.art.as_ref()));
                     }
                     self.gfx.insert(path, g);
                     self.trim_at = Some(Instant::now() + TRIM_AFTER_LOAD);
@@ -701,40 +714,72 @@ impl Worker {
             let verdict = self.verdicts.get(i).copied().unwrap_or(Verdict::Play);
             let paused = matches!(verdict, Verdict::Pause(_));
             let muted = self.settings.sound.muted || self.settings.sound_for(&l.path).muted || verdict == Verdict::PlayMuted;
+            // Paused pages aren't told about songs, so they catch up when they go on.
+            if l.is_paused()
+                && !paused
+                && let Some((events, _)) = song_so_far(self.media.as_ref())
+            {
+                l.send_media(&events);
+            }
             l.apply(paused, muted, self.settings.speed_for(&l.path));
             self.all_paused &= paused;
         }
         for (path, g) in &mut self.gfx {
             let state = playback_for(path, &self.shown, &self.verdicts, &self.settings);
+            if g.is_paused()
+                && !state.paused
+                && let Some((events, now)) = song_so_far(self.media.as_ref())
+            {
+                g.queue_media(&events, now.as_ref().and_then(|n| n.art.as_ref()));
+            }
             g.apply(state.paused, state.muted, state.volume, state.speed);
             self.video_live |= !state.paused; // frames are paced by the display, like video
             self.all_paused &= state.paused;
         }
+        let around = |id: &str| {
+            let verdict = self.monitors.iter().position(|m| m.id == id).and_then(|i| self.verdicts.get(i)).copied();
+            widgets::conditions(verdict.unwrap_or(Verdict::Play), self.decided.get(id).is_some_and(|d| d.1))
+        };
+        self.widgets.set_conditions(around, now);
         self.sync_listeners(now);
         if self.all_paused && !was_paused {
             system::trim_memory();
         }
     }
 
-    /// Keeps widgets in front of the wallpaper windows and redraws the ones whose value changed.
-    fn update_widgets(&mut self) {
-        if self.widgets.is_empty() {
+    /// Matches the widgets on the desktop to the settings, and keeps them in front of the
+    /// wallpaper windows.
+    fn sync_widgets(&mut self) {
+        let Some(target) = self.target else { return };
+        self.widgets.sync(&self.gpu, target, &self.monitors, &self.settings.widgets);
+        desktop::keep_in_front(&self.widgets.windows(), target);
+    }
+
+    /// Once a second while there are widgets: in front of the wallpapers, and laid out for the
+    /// monitors' current scaling and taskbar.
+    fn look_after_widgets(&mut self) {
+        let (windows, Some(target)) = (self.widgets.windows(), self.target) else { return };
+        if windows.is_empty() {
             return;
         }
-        if let Some(t) = self.target {
-            let layers: Vec<HWND> = self.widgets.iter().map(|w| w.hwnd).collect();
-            desktop::keep_in_front(&layers, t);
-        }
-        for w in &mut self.widgets {
-            w.update(&self.gpu);
+        desktop::keep_in_front(&windows, target);
+        self.widgets.retry();
+        let now = system::monitors();
+        // Moved, resized, new and gone monitors arrive as a display change, which recreates everything.
+        let same = now.len() == self.monitors.len() && now.iter().zip(&self.monitors).all(|(a, b)| (&a.id, a.rect) == (&b.id, b.rect));
+        if same && now != self.monitors {
+            self.monitors = now;
+            self.sync_widgets();
         }
     }
 
-    /// Starts audio capture and now-playing while a web page or a scene that wants them plays.
+    /// Starts audio capture and now-playing while a web page, scene or widget that wants them runs.
     fn sync_listeners(&mut self, now: Instant) {
         let web = live::listeners_wanted(self.lives.iter().flatten().map(|l| (l.what(), l.is_paused())));
         let playing = || self.gfx.values().filter(|g| !g.is_paused());
-        let (audio, media) = (web || playing().any(|g| g.audio), web || playing().any(|g| g.scripts));
+        let scenes = (playing().any(|g| g.audio), playing().any(|g| g.scripts));
+        self.pages_listen = web || scenes.0;
+        let (audio, media) = listeners(web, scenes, self.widgets.needs());
         if !audio {
             self.capture = None; // dropping stops and joins the threads
             self.spectrum = None;
@@ -746,16 +791,19 @@ impl Worker {
             self.media = None;
         } else if self.media.is_none() {
             self.media = Some(wf_media::MediaWatcher::start(Duration::from_millis(500)));
+            self.widgets.media_started(now);
         }
     }
 
-    /// Feeds playing web pages and scenes the audio spectrum and now-playing changes.
+    /// Feeds playing web pages, scenes and widgets the audio spectrum and now-playing changes.
     fn feed_pages(&mut self, now: Instant) {
         if let Some(c) = &self.capture
             && now >= self.next_audio
         {
-            self.next_audio = now + live::AUDIO_EVERY;
             let spectrum = c.latest_spectrum();
+            // In silence a widget alone needs no quick updates.
+            let quiet = self.widgets.hear(&spectrum) && !self.pages_listen;
+            self.next_audio = now + if quiet { COMMAND_POLL } else { live::AUDIO_EVERY };
             for l in self.lives.iter().flatten().filter(|l| !l.is_paused()) {
                 l.send_audio(&spectrum);
             }
@@ -763,11 +811,12 @@ impl Worker {
         }
         if let Some(m) = &self.media {
             for ev in m.events().try_iter() {
+                self.widgets.media_changed();
                 let events = live::media_events(ev.now.as_ref(), ev.changes);
-                for l in self.lives.iter().flatten() {
+                for l in self.lives.iter().flatten().filter(|l| !l.is_paused()) {
                     l.send_media(&events);
                 }
-                for g in self.gfx.values_mut() {
+                for g in self.gfx.values_mut().filter(|g| !g.is_paused()) {
                     g.queue_media(&events, ev.now.as_ref().and_then(|n| n.art.as_ref()));
                 }
             }
@@ -786,7 +835,7 @@ impl Worker {
                     desktop::keep_behind_icons(l.hwnd(), t);
                 }
             }
-            self.update_widgets();
+            self.look_after_widgets();
             // shortcut: Auto follows the power state only here, once a second; listen for
             // WM_POWERBROADCAST power-source changes if that lags noticeably.
             if self.settings.quality_mode == wf_settings::QualityMode::Auto && wf_quality::power() != self.quality_ctx.power {
@@ -854,6 +903,7 @@ impl Worker {
             self.dirty[i] = false;
         }
         self.render_gfx(now);
+        self.widgets.update(&self.gpu, now, self.media.as_ref());
     }
 
     /// Scenes and models whose next frame is due, each drawn once per monitor showing it;
@@ -894,7 +944,7 @@ impl Worker {
     /// How long the loop may sleep before a timer needs it.
     fn idle_wait(&self, now: Instant) -> Duration {
         let mut next = self.next_housekeeping;
-        let timers = [self.trim_at, self.capture.as_ref().map(|_| self.next_audio)];
+        let timers = [self.trim_at, self.widgets.next_due(), self.capture.as_ref().map(|_| self.next_audio)];
         let frames = self.gfx.values().flat_map(|g| [g.next_due(), g.next_sound()]).flatten();
         for t in timers.into_iter().flatten().chain(self.sources.values().filter_map(Source::next_due)).chain(frames) {
             next = next.min(t);
@@ -988,12 +1038,26 @@ mod tests {
         c.add(Command::Ping { id: 4 }).unwrap();
         assert_eq!(c.settings, Some(s));
         assert_eq!(c.wallpapers, [("A".to_string(), Some(r"C:\v.mp4".to_string())), ("B".to_string(), None)]);
-        assert_eq!(c.playback, [("A".to_string(), Verdict::Pause(Why::Manual)), ("B".to_string(), Verdict::PlayMuted)]);
+        assert_eq!(c.playback, [("A".to_string(), Verdict::Pause(Why::Manual), true), ("B".to_string(), Verdict::PlayMuted, false)]);
         assert_eq!(c.properties[0].1, r"C:\w\index.html");
         assert_eq!(c.properties[0].2.get("speed"), Some(&json!({ "value": 2 })));
         assert_eq!((c.pings.as_slice(), c.shutdown), (&[4][..], false));
         c.add(Command::Shutdown).unwrap();
         assert!(c.shutdown);
+    }
+
+    #[test]
+    fn listeners_run_only_for_whoever_needs_them() {
+        use wf_widgets::Needs;
+        let none = Needs::default();
+        assert_eq!(listeners(false, (false, false), none), (false, false));
+        assert_eq!(listeners(true, (false, false), none), (true, true));
+        assert_eq!(listeners(false, (true, false), none), (true, false));
+        assert_eq!(listeners(false, (false, true), none), (false, true));
+        assert_eq!(listeners(false, (false, false), Needs { audio: true, ..none }), (true, false));
+        assert_eq!(listeners(false, (false, false), Needs { now_playing: true, ..none }), (false, true));
+        let sampled = Needs { system: true, network: true, battery: true, ..none };
+        assert_eq!(listeners(false, (false, false), sampled), (false, false));
     }
 
     #[test]

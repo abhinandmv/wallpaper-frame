@@ -16,6 +16,7 @@ use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass, SetProcessWorkingSetSize,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FOS_ALLOWMULTISELECT,
@@ -24,16 +25,20 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DEVICE_NOTIFY_WINDOW_HANDLE, GetCursorPos, IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONWARNING, MB_YESNO,
-    MessageBoxW,
+    MONITORINFOF_PRIMARY, MessageBoxW,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
-/// One display: stable-ish id (`\\.\DISPLAY1`), virtual-screen rect and HMONITOR value.
+/// One display: stable-ish id (`\\.\DISPLAY1`), virtual-screen rects and HMONITOR value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
     pub id: String,
     pub rect: RECT,
     pub handle: isize,
+    /// `rect` without the taskbar.
+    pub work: RECT,
+    pub primary: bool,
+    pub dpi: u32,
 }
 
 pub fn monitors() -> Vec<Monitor> {
@@ -44,11 +49,16 @@ pub fn monitors() -> Vec<Monitor> {
         // `out` is the Vec owned by `monitors` for this synchronous enumeration.
         unsafe {
             if GetMonitorInfoW(mon, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
+                let (mut dpi, mut dpi_y) = (96, 96);
+                let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
                 let len = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
                 (*(out.0 as *mut Vec<Monitor>)).push(Monitor {
                     id: String::from_utf16_lossy(&info.szDevice[..len]),
                     rect: info.monitorInfo.rcMonitor,
                     handle: mon.0 as isize,
+                    work: info.monitorInfo.rcWork,
+                    primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+                    dpi,
                 });
             }
         }

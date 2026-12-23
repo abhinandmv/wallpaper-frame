@@ -24,6 +24,7 @@ wf-settings = { path = "../wf-settings" }
 wf-system = { path = "../wf-system" }
 wf-update = { path = "../wf-update" }
 wf-web = { path = "../wf-web" }
+wf-widgets = { path = "../wf-widgets" }
 wf-workshop = { path = "../wf-workshop" }
 wf-worker = { path = "../wf-worker" }
 windows-core = "0.62"

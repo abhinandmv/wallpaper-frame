@@ -1,106 +1,388 @@
-//! Desktop widgets. For now a spike: one plain clock per monitor on its own see-through
-//! window, above the wallpaper windows and behind the icons, switched on with
-//! `WF_WIDGET_SPIKE=1`. It redraws only when the shown time changes.
+//! Desktop widgets: one see-through window per monitor that has any, above the wallpaper
+//! windows and behind the icons, with a small surface per widget on it. A widget is redrawn
+//! only when what it shows changes ([`Content`]); moving one only changes an offset. What
+//! they show, where, and when they run is wf-widgets' logic; [`draw`] paints it.
 
-use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
-use windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_NONE;
-use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_LIGHT,
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_ALIGNMENT_TRAILING, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
-};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Globalization::{DATE_LONGDATE, ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS, TIME_NOTIMEMARKER};
 use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 use windows::core::{PCWSTR, w};
+use wf_media::{MediaWatcher, NowPlaying, Playback};
+use wf_pause::Verdict;
+use wf_system::stats::{Battery, Readings, Sampler, Want};
+use wf_widgets::{Area, Conditions, Content, Needs, Rect, Size, Widget, WidgetKind};
 
 use crate::desktop;
-use crate::gpu::{Gpu, Overlay};
+use crate::gpu::{Gpu, Overlay, OverlayRoot};
+use crate::system::Monitor;
+use draw::Look;
 
-const BOX: (u32, u32) = (640, 190);
-const MARGIN: i32 = 48;
+mod draw;
 
-/// One monitor's widget window and the clock on it.
-pub struct Layer {
-    pub hwnd: HWND,
+/// How often CPU, memory, network and battery are read.
+const SAMPLE_EVERY: Duration = Duration::from_secs(2);
+/// CPU and network need two readings; the second comes this soon after the first.
+const FIRST_SAMPLE_GAP: Duration = Duration::from_millis(500);
+/// How long a now-playing watcher that just started may take to find the current song.
+const SONG_GRACE: Duration = Duration::from_secs(1);
+const BARS: usize = 48;
+
+struct Item {
+    widget: Widget,
+    /// The widget's box on its monitor. The surface is bigger by [`draw::pad`] on each side.
+    rect: Rect,
+    look: Look,
     overlay: Overlay,
-    format: IDWriteTextFormat,
-    shown: String,
+    /// `None` until there is something to show.
+    content: Option<Content>,
+    /// `content` is on screen, with the current `look`.
+    drawn: bool,
+    runs: bool,
 }
 
-impl Drop for Layer {
+/// One monitor's widget window.
+struct Layer {
+    monitor: String,
+    // Field order matters: the surfaces go before the window.
+    items: Vec<Item>,
+    root: OverlayRoot,
+    window: Window,
+}
+
+struct Window(HWND);
+
+impl Drop for Window {
     fn drop(&mut self) {
-        // SAFETY: destroys our own window; its swap chain is released with `self`.
+        // SAFETY: destroys our own window.
         unsafe {
-            let _ = DestroyWindow(self.hwnd);
+            let _ = DestroyWindow(self.0);
         }
     }
 }
 
-/// The time the way Windows shows it for this user, without seconds.
-fn time_text() -> String {
-    let mut buf = [0u16; 32];
-    // SAFETY: formats the current local time into a local buffer.
-    let n = unsafe { GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, None, PCWSTR::null(), Some(&mut buf)) };
-    String::from_utf16_lossy(&buf[..(n - 1).max(0) as usize])
+/// Latest values, shared by every widget that shows them.
+#[derive(Default)]
+struct Values {
+    time: String,
+    date: String,
+    readings: Readings,
+    bars: Vec<u8>,
+}
+
+#[derive(Default)]
+pub struct Widgets {
+    layers: Vec<Layer>,
+    pen: Option<draw::Pen>,
+    values: Values,
+    next_clock: Option<Instant>,
+    sampler: Option<Sampler>,
+    want: Want,
+    next_sample: Option<Instant>,
+    /// Until then "no song" may only mean the watcher hasn't looked yet.
+    song_grace: Option<Instant>,
+    /// Something may have changed: compare every running widget with what it shows.
+    look_again: bool,
+    /// Surfaces came, went or moved since the last [`Gpu::commit`].
+    uncommitted: bool,
+}
+
+impl Widgets {
+    /// Matches windows and surfaces to the settings and monitors. Keeps what still fits, so
+    /// it is cheap to call whenever something might have changed.
+    pub fn sync(&mut self, gpu: &Gpu, target: desktop::Target, monitors: &[Monitor], list: &[Widget]) {
+        let ids: Vec<&str> = monitors.iter().map(|m| m.id.as_str()).collect();
+        let main = monitors.iter().find(|m| m.primary).or(monitors.first()).map_or("", |m| m.id.as_str());
+        let mut old = std::mem::take(&mut self.layers);
+        for m in monitors {
+            let here: Vec<&Widget> = list.iter().filter(|w| w.enabled && wf_widgets::monitor_for(w, &ids, main) == m.id).collect();
+            if here.is_empty() {
+                continue;
+            }
+            let layer = match old.iter().position(|l| l.monitor == m.id) {
+                Some(i) => Some(old.swap_remove(i)),
+                None => Layer::new(gpu, target, m),
+            };
+            let Some(mut layer) = layer else { continue };
+            let mut before = std::mem::take(&mut layer.items);
+            for w in here {
+                let kept = before.iter().position(|i| i.widget.id == w.id && i.widget.kind == w.kind).map(|i| before.swap_remove(i));
+                layer.items.extend(place(gpu, &layer.root, kept, w, m));
+            }
+            self.layers.push(layer);
+        }
+        if self.layers.is_empty() {
+            *self = Self::default();
+        } else if self.pen.is_none() {
+            self.pen = draw::Pen::new().ok();
+        }
+        self.look_again = true;
+        self.uncommitted = true;
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn windows(&self) -> Vec<HWND> {
+        self.layers.iter().map(|l| l.window.0).collect()
+    }
+
+    /// Starts and stops widgets; `conditions` tells what is going on on a monitor.
+    pub fn set_conditions(&mut self, conditions: impl Fn(&str) -> Conditions, now: Instant) {
+        let mut started = false;
+        for layer in &mut self.layers {
+            let c = conditions(&layer.monitor);
+            for item in &mut layer.items {
+                let runs = wf_widgets::runs(item.widget.kind, c);
+                started |= runs && !item.runs;
+                item.runs = runs;
+            }
+        }
+        let clocks = self.running().any(|w| matches!(w.kind, WidgetKind::Clock | WidgetKind::Date));
+        self.next_clock = if clocks && started { Some(now) } else { self.next_clock.filter(|_| clocks) };
+        let want = want(self.needs());
+        if want == Want::default() {
+            self.sampler = None;
+            self.next_sample = None;
+        } else if self.sampler.is_none() || want != self.want {
+            self.sampler.get_or_insert_default();
+            self.next_sample = Some(now);
+        }
+        self.want = want;
+        self.look_again |= started;
+    }
+
+    fn running(&self) -> impl Iterator<Item = &Widget> {
+        self.layers.iter().flat_map(|l| &l.items).filter(|i| i.runs).map(|i| &i.widget)
+    }
+
+    pub fn needs(&self) -> Needs {
+        wf_widgets::needs(self.running())
+    }
+
+    /// The now-playing watcher just started.
+    pub fn media_started(&mut self, now: Instant) {
+        self.song_grace = (!self.layers.is_empty()).then(|| now + SONG_GRACE);
+    }
+
+    /// Something about the current song changed; while it plays this comes every second.
+    pub fn media_changed(&mut self) {
+        self.look_again = true;
+    }
+
+    /// New audio levels (left then right); true while the bars are flat.
+    pub fn hear(&mut self, levels: &[f32]) -> bool {
+        let bars = wf_widgets::bars(&spectrum_bars(levels));
+        if bars != self.values.bars {
+            self.values.bars = bars;
+            self.look_again = true;
+        }
+        self.values.bars.iter().all(|&b| b == 0)
+    }
+
+    /// Tries surfaces again that couldn't be drawn. Call it now and then.
+    pub fn retry(&mut self) {
+        self.look_again |= self.layers.iter().flat_map(|l| &l.items).any(|i| !i.drawn && i.content.is_some());
+    }
+
+    /// When [`Self::update`] has something to do next, besides what the other calls report.
+    pub fn next_due(&self) -> Option<Instant> {
+        [self.next_clock, self.next_sample, self.song_grace].into_iter().flatten().min()
+    }
+
+    /// Reads values that are due and redraws the widgets whose content changed.
+    pub fn update(&mut self, gpu: &Gpu, now: Instant, media: Option<&MediaWatcher>) {
+        if self.layers.is_empty() || !(self.look_again || self.next_due().is_some_and(|t| t <= now)) {
+            return;
+        }
+        self.look_again = false;
+        if self.next_clock.is_some_and(|t| t <= now) {
+            self.values.time = time_text();
+            self.values.date = date_text();
+            // shortcut: changing the PC's time or regional format shows within a minute; handle
+            // WM_TIMECHANGE and WM_SETTINGCHANGE if that bothers anyone.
+            self.next_clock = Some(now + until_next_minute(SystemTime::now()));
+        }
+        if let Some(sampler) = &mut self.sampler
+            && self.next_sample.is_some_and(|t| t <= now)
+        {
+            let got = sampler.sample(self.want);
+            let first = (self.want.cpu && got.cpu.is_none()) || (self.want.network && got.network.is_none());
+            self.next_sample = Some(now + if first { FIRST_SAMPLE_GAP } else { SAMPLE_EVERY });
+            self.values.readings = newer(got, self.values.readings);
+        }
+        self.song_grace = self.song_grace.filter(|t| *t > now);
+        let song = if self.needs().now_playing { song(media.and_then(MediaWatcher::latest).as_ref(), self.song_grace.is_some()) } else { None };
+
+        let Some(pen) = &self.pen else { return };
+        for item in self.layers.iter_mut().flat_map(|l| &mut l.items) {
+            let kind = item.widget.kind;
+            // A visualizer added while the wallpaper is paused still shows its flat bars.
+            if item.runs || (item.content.is_none() && kind == WidgetKind::Visualizer) {
+                let fresh = if kind == WidgetKind::NowPlaying { song.clone() } else { self.values.content(kind) };
+                if fresh.is_some() && fresh != item.content {
+                    item.content = fresh;
+                    item.drawn = false;
+                }
+            }
+            if let Some(content) = &item.content
+                && !item.drawn
+            {
+                let size = (item.rect.width as f32, item.rect.height as f32);
+                item.drawn = pen.draw(gpu, &item.overlay, size, &item.look, content).is_ok();
+            }
+        }
+        if std::mem::take(&mut self.uncommitted) {
+            let _ = gpu.commit(); // new surfaces replace old ones only now, with a picture in them
+        }
+    }
 }
 
 impl Layer {
-    /// A widget window covering `screen`, with the clock in its top right corner.
-    pub fn new(gpu: &Gpu, target: desktop::Target, screen: RECT) -> Option<Self> {
-        let left = (screen.right - BOX.0 as i32 - MARGIN).max(screen.left);
-        let area = RECT { left, top: screen.top + MARGIN, right: left + BOX.0 as i32, bottom: screen.top + MARGIN + BOX.1 as i32 };
-        let hwnd = desktop::create_widget_window(target, area)?;
-        let made = gpu.overlay(hwnd, 0, 0, BOX.0, BOX.1).and_then(|overlay| unsafe {
-            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let format = dwrite.CreateTextFormat(
-                w!("Segoe UI Variable Display"),
-                None,
-                DWRITE_FONT_WEIGHT_LIGHT,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                130.0,
-                w!(""),
-            )?;
-            format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
-            Ok((overlay, format))
-        });
-        match made {
-            Ok((overlay, format)) => Some(Self { hwnd, overlay, format, shown: String::new() }),
-            Err(_) => {
-                // SAFETY: our own window, which has nothing drawing into it.
-                unsafe {
-                    let _ = DestroyWindow(hwnd);
-                }
-                None
-            }
-        }
-    }
-
-    /// Redraws the clock if the time it shows changed.
-    pub fn update(&mut self, gpu: &Gpu) {
-        let text = time_text();
-        if text == self.shown {
-            return;
-        }
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        let drawn = gpu.draw_overlay(&self.overlay, |d2d| {
-            let draw = |dx: f32, dy: f32, c: D2D1_COLOR_F| {
-                let r = D2D_RECT_F { left: dx, top: dy, right: BOX.0 as f32 + dx, bottom: BOX.1 as f32 + dy };
-                // SAFETY: Direct2D text drawing between BeginDraw and EndDraw (see `draw_overlay`).
-                unsafe {
-                    if let Ok(brush) = d2d.CreateSolidColorBrush(&c, None) {
-                        d2d.DrawText(&wide, &self.format, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
-                    }
-                }
-            };
-            // A soft dark edge keeps white text readable on light wallpapers.
-            for (dx, dy) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 3.0)] {
-                draw(dx, dy, D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.18 });
-            }
-            draw(0.0, 0.0, D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
-        });
-        if drawn.is_ok() {
-            self.shown = text;
-        }
+    fn new(gpu: &Gpu, target: desktop::Target, m: &Monitor) -> Option<Self> {
+        let window = Window(desktop::create_widget_window(target, m.rect)?);
+        let root = gpu.overlay_root(window.0).ok()?;
+        Some(Self { monitor: m.id.clone(), items: Vec::new(), root, window })
     }
 }
+
+/// Lays `w` out on `m`, reusing its surface from last time when the size is the same.
+fn place(gpu: &Gpu, root: &OverlayRoot, kept: Option<Item>, w: &Widget, m: &Monitor) -> Option<Item> {
+    let (rect, look) = layout(w, m);
+    let pad = draw::pad(look.scale);
+    let at = (rect.x - pad, rect.y - pad);
+    let (content, runs) = match kept {
+        Some(mut item) if (item.rect.width, item.rect.height, item.look.scale) == (rect.width, rect.height, look.scale) => {
+            if (item.rect.x, item.rect.y) != (rect.x, rect.y) {
+                let _ = item.overlay.move_to(at.0, at.1);
+            }
+            item.drawn &= item.look == look;
+            (item.widget, item.rect, item.look) = (w.clone(), rect, look);
+            return Some(item);
+        }
+        Some(item) => (item.content, item.runs),
+        None => (None, false),
+    };
+    let size = ((rect.width + 2 * pad) as u32, (rect.height + 2 * pad) as u32);
+    let overlay = gpu.overlay(root, at, size).ok()?;
+    Some(Item { widget: w.clone(), rect, look, overlay, content, drawn: false, runs })
+}
+
+/// Where `w` goes on `m`, and how it looks there.
+fn layout(w: &Widget, m: &Monitor) -> (Rect, Look) {
+    let area = Area {
+        size: Size::new(m.rect.right - m.rect.left, m.rect.bottom - m.rect.top),
+        scale: m.dpi as f32 / 96.0,
+        // shortcut: only a taskbar at the bottom is kept clear; wf_widgets::Area needs the other
+        // sides for Windows 10 taskbars moved there.
+        reserved_bottom: m.rect.bottom - m.work.bottom,
+    };
+    let rect = wf_widgets::resolve(w, &area);
+    let rgb = u32::from_str_radix(w.color.trim_start_matches('#'), 16).unwrap_or(0xff_ffff);
+    (rect, Look { px: wf_widgets::font_px(w, rect, &area), scale: area.scale, align: w.anchor_x, rgb, opacity: w.opacity })
+}
+
+/// What is going on around widgets on a monitor, from the UI's decision for it.
+pub fn conditions(verdict: Verdict, hidden: bool) -> Conditions {
+    // The UI sends one flag for every reason widgets can't be seen; `runs` treats them alike.
+    Conditions { session_away: hidden, wallpaper_paused: matches!(verdict, Verdict::Pause(_)), ..Conditions::default() }
+}
+
+fn want(n: Needs) -> Want {
+    Want { cpu: n.system, memory: n.system, network: n.network, battery: n.battery }
+}
+
+/// `got`, with `before` where a reading is missing.
+fn newer(got: Readings, before: Readings) -> Readings {
+    Readings {
+        cpu: got.cpu.or(before.cpu),
+        memory: got.memory.or(before.memory),
+        network: got.network.or(before.network),
+        battery: got.battery.or(before.battery),
+    }
+}
+
+impl Values {
+    /// What a `kind` widget shows; `None` while that isn't known yet.
+    fn content(&self, kind: WidgetKind) -> Option<Content> {
+        Some(match kind {
+            WidgetKind::Clock => Content::Clock { text: self.time.clone() },
+            WidgetKind::Date => Content::Date { text: self.date.clone() },
+            WidgetKind::System => Content::System {
+                cpu_pct: wf_widgets::percent(self.readings.cpu?),
+                mem_pct: wf_widgets::percent(self.readings.memory?.percent as f32),
+            },
+            WidgetKind::Network => {
+                let n = self.readings.network?;
+                Content::Network { down: wf_widgets::speed(n.download), up: wf_widgets::speed(n.upload) }
+            }
+            WidgetKind::Battery => match self.readings.battery? {
+                Battery::Absent => Content::NoBattery,
+                Battery::Present { percent, charging, .. } => Content::Battery { pct: percent, charging },
+            },
+            WidgetKind::Visualizer if self.bars.is_empty() => Content::Visualizer { bars: vec![0; BARS] },
+            WidgetKind::Visualizer => Content::Visualizer { bars: self.bars.clone() },
+            WidgetKind::NowPlaying => return None, // see `song`
+        })
+    }
+}
+
+/// What a now-playing widget shows; `None` while the watcher is still looking.
+fn song(now: Option<&NowPlaying>, looking: bool) -> Option<Content> {
+    match now.filter(|n| !n.title.is_empty() && !matches!(n.status, Playback::Closed | Playback::Stopped)) {
+        Some(n) => Some(Content::NowPlaying {
+            title: n.title.clone(),
+            artist: n.artist.clone(),
+            progress: wf_widgets::progress(n.position_now(), n.duration()),
+        }),
+        None => (!looking).then_some(Content::NothingPlaying),
+    }
+}
+
+/// Left and right levels, low to high, as one row of bars: the louder side, and the loudest
+/// of the bands a bar covers.
+fn spectrum_bars(levels: &[f32]) -> Vec<f32> {
+    let (left, right) = levels.split_at(levels.len() / 2);
+    let bands: Vec<f32> = left.iter().zip(right).map(|(l, r)| l.max(*r)).collect();
+    let n = bands.len();
+    (0..BARS).map(|i| bands[i * n / BARS..((i + 1) * n).div_ceil(BARS)].iter().copied().fold(0.0, f32::max)).collect()
+}
+
+fn until_next_minute(now: SystemTime) -> Duration {
+    let t = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    Duration::from_secs(wf_widgets::next_clock_wake(t.as_secs())) - Duration::from_nanos(t.subsec_nanos().into())
+}
+
+/// Text from one of Windows' formatting functions, which return its length with the final NUL.
+fn formatted(format: impl FnOnce(&mut [u16]) -> i32) -> String {
+    let mut buf = [0u16; 128];
+    let n = format(&mut buf);
+    String::from_utf16_lossy(&buf[..(n - 1).max(0) as usize])
+}
+
+/// The time the way Windows shows it for this user, digits only: the box has no room for AM / PM.
+fn time_text() -> String {
+    let flags = TIME_NOSECONDS | TIME_NOTIMEMARKER;
+    // SAFETY: formats the current local time into a local buffer.
+    formatted(|buf| unsafe { GetTimeFormatEx(PCWSTR::null(), flags, None, PCWSTR::null(), Some(buf)) })
+}
+
+/// Today as this user's long date.
+fn date_text() -> String {
+    let date = |flags, pattern: PCWSTR| {
+        // SAFETY: formats today's date into a local buffer; `pattern` is null or a literal.
+        formatted(|buf| unsafe { GetDateFormatEx(PCWSTR::null(), flags, None, pattern, Some(buf), PCWSTR::null()) })
+    };
+    let none = ENUM_DATE_FORMATS_FLAGS(0);
+    with_weekday(date(DATE_LONGDATE, PCWSTR::null()), &date(none, w!("dddd")), &date(none, w!("ddd")))
+}
+
+/// Some regions' long date leaves the weekday out; the widget always shows it.
+fn with_weekday(long: String, day: &str, short_day: &str) -> String {
+    if long.contains(day) || long.contains(short_day) { long } else { format!("{day} {long}") }
+}
+
+#[cfg(test)]
+mod tests;

@@ -590,6 +590,7 @@ dependencies = [
  "wf-system",
  "wf-update",
  "wf-web",
+ "wf-widgets",
  "wf-worker",
  "wf-workshop",
  "windows",
