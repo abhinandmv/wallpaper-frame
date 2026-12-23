@@ -303,7 +303,7 @@ remembered and replayed to every new worker, so a restart is invisible.
 | `wf-script` | SceneScript runtime: sandboxed QuickJS with time and memory budgets |
 | `wf-settings` | User settings: load/save, validation, playlists, per-app rules, per-monitor choices |
 | `wf-shader` | Translates Wallpaper Engine's GLSL-dialect shaders to HLSL and compiles them |
-| `wf-system` | Windows integration: start with Windows, global hotkeys, single instance |
+| `wf-system` | Windows integration: start with Windows, global hotkeys, single instance, live CPU, memory, network and battery readings |
 | `wf-update` | Self-updates from GitHub Releases: check, verify, stage, swap, roll back |
 | `wf-web` | Web (HTML/JS) wallpapers hosted in WebView2 |
 | `wf-worker` | Supervised worker process: job object, named-pipe IPC, heartbeats, restarts |
