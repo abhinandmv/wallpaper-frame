@@ -60,7 +60,7 @@ const ICONS = {
   sound: 'M4 9v6h4l5 4V5L8 9zM16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11',
   pause: 'M8 5v14M16 5v14', play: 'M7 5l12 7-12 7z', next: 'M6 5l9 7-9 7zM18 5v14',
   star: 'M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z',
-  x: 'M6 6l12 12M18 6L6 18', left: 'M15 5l-7 7 7 7', right: 'M9 5l7 7-7 7', plus: 'M12 5v14M5 12h14', check: 'M5 12.5l4.5 4.5L19 7',
+  x: 'M6 6l12 12M18 6L6 18', left: 'M15 5l-7 7 7 7', right: 'M9 5l7 7-7 7', plus: 'M12 5v14M5 12h14', full: 'M9 4H4v5M15 4h5v5M4 15v5h5M20 15v5h-5', check: 'M5 12.5l4.5 4.5L19 7',
 };
 function icon(name) {
   const ns = 'http://www.w3.org/2000/svg';
@@ -145,6 +145,7 @@ const ui = {
   state: null, version: '', theme: null, page: 'library', selected: null, armed: null,
   filter: { text: '', kind: 'all', sort: 'title', favs: false },
   monitor: null, copy: null,
+  widget: null, dragging: false, // selected widget's id; a widget is being dragged
   discover: 'online', // online | browse | installed
   workshop: { query: { text: '', sort: 'trend', page: 1 }, page: null, busy: false, filter: 'all', chosen: new Set() },
   online: { query: { source: 'wallhaven', text: '', page: 1 }, page: null, busy: false },
@@ -255,7 +256,7 @@ const PAGES = {
   playlists: ['Playlists', () => pagePlaylists()], settings: ['Settings', () => pageSettings()],
 };
 function go(page) {
-  Object.assign(ui, { page, selected: null, armed: null });
+  Object.assign(ui, { page, selected: null, armed: null, widget: null });
   render();
   document.getElementById('main').scrollTop = 0;
 }
@@ -274,7 +275,7 @@ const empty = (title, text, ...kids) => h('div', { class: 'empty' }, h('b', {}, 
 
 // Every render rebuilds the page, so put the focus back on "the same" control: its data-key,
 // else its name (the nth one of that name), else whatever took its place.
-const controls = () => [...document.querySelectorAll('.bar button:enabled, main :is(button, input, select):enabled')];
+const controls = () => [...document.querySelectorAll('.bar button:enabled, main :is(button, input, select):enabled, main [role=button]')];
 const nameOf = (e) => `${e.tagName} ${e.getAttribute('aria-label') || e.textContent}`;
 function rememberFocus() {
   const el = document.activeElement;
@@ -308,7 +309,7 @@ function render() {
 }
 // A push from the app must not rebuild a field somebody is typing in or a slider they hold.
 let editing = false, stale = false;
-const refresh = () => { if (editing) stale = true; else render(); };
+const refresh = () => { if (editing || ui.dragging) stale = true; else render(); };
 document.addEventListener('input', (e) => { if (e.target.matches('main input:not([type=search], [type=checkbox])')) editing = true; }, true);
 for (const done of ['change', 'focusout']) document.addEventListener(done, () => { editing = false; if (stale) setTimeout(refresh); }, true);
 
@@ -351,7 +352,8 @@ const caption = (item) => h('span', { class: 'cap' }, h('b', { title: item.title
 
 /* ---------------- pushes from the app ---------------- */
 bridge.on('state_changed', (e) => {
-  if (saveTimer) e.state.settings = ui.state.settings; // an edit that isn't saved yet wins
+  // An edit that isn't saved yet wins.
+  if (saveTimer) Object.assign(e.state, { settings: ui.state.settings, placed: ui.state.placed });
   ui.state = e.state;
   refresh();
 });

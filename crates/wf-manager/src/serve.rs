@@ -16,6 +16,7 @@ const ASSETS: &[(&str, &[u8])] = &[
     ("app.css", include_bytes!("../ui/app.css")),
     ("app.js", include_bytes!("../ui/app.js")),
     ("desktop.js", include_bytes!("../ui/desktop.js")),
+    ("widgets.js", include_bytes!("../ui/widgets.js")),
     ("library.js", include_bytes!("../ui/library.js")),
     ("discover.js", include_bytes!("../ui/discover.js")),
     ("playlists.js", include_bytes!("../ui/playlists.js")),

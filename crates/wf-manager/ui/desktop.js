@@ -17,13 +17,14 @@ async function changeWallpaper(m) {
 function pageDesktop() {
   const m = currentMonitor();
   if (!m) return [wrap(empty('No monitors found', 'Connect a monitor to choose its wallpaper.'))];
-  const pickers = ui.state.monitors.map((x) => h('button', { type: 'button', class: 'monb', 'aria-pressed': String(x.id === m.id), onClick: () => { ui.monitor = x.id; render(); } },
+  const pickers = ui.state.monitors.map((x) => h('button', { type: 'button', class: 'monb', 'aria-pressed': String(x.id === m.id), onClick: () => { ui.monitor = x.id; ui.widget = null; render(); } },
     art(byId(ui.state.shown[x.id]), ' '), h('span', {}, x.name, h('small', {}, `${x.primary ? 'Main, ' : ''}${x.width} × ${x.height}`))));
   return [h('div', { class: 'desk' },
     h('div', { class: 'well' },
-      h('div', { class: 'mons', role: 'group', 'aria-label': 'Monitors' }, pickers),
+      h('div', { class: 'mons', role: 'group', 'aria-label': 'Monitors' }, pickers,
+        btn([icon('full'), 'Arrange on real desktop'], () => request({ op: 'arrange_widgets', monitor: m.id }), 'arr', { 'data-key': 'arrange' })),
       h('div', { class: 'hold' }, screenPreview(m)),
-      h('div', { id: 'widget-tray' })), // mount point: the row of widgets to add
+      widgetTray(m)),
     h('aside', { class: 'insp', 'aria-label': 'Details', 'data-scroll': 'insp' }, inspector(m)))];
 }
 function screenPreview(m) {
@@ -35,10 +36,12 @@ function screenPreview(m) {
   const img = pic.querySelector('img');
   if (img) { img.loading = 'eager'; img.decoding = 'sync'; if (shape) img.style.objectFit = shape; }
   return h('div', { class: 'scr', role: 'group', 'aria-label': `${m.name} preview`, style: `--ar:${m.width / m.height}` }, pic,
-    h('div', { id: 'widget-layer' }), // mount point: widgets drawn over the preview
+    widgetLayer(m),
     ui.state.paused ? h('span', { class: 'badge' }, 'Wallpaper paused') : null);
 }
 function inspector(m) {
+  const w = selectedWidget(m);
+  if (w) return widgetInspector(m, w);
   const s = ui.state.settings;
   const own = (s.screens[m.id] || {}).fit;
   const title = shownTitle(m);
@@ -53,7 +56,7 @@ function inspector(m) {
     row('Fit', own ? 'Only this monitor' : null, seg(FITS, own || s.fit, (v) => edit((st) => { screenOf(st, m.id).fit = v; }), 'Fit'),
       own ? btn(`Use the default (${fitName})`, () => edit((st) => { delete st.screens[m.id].fit; }), 'g') : null),
     row('Playlist', 'Changes the wallpaper on a timer', select([['', 'None'], ...s.playlists.map((p) => [p.name, p.name])], playlistOf(m) || '', (v) => edit((st) => setPlaylist(st, m, v)), 'Playlist')),
-    h('section', { id: 'widget-list' }), // mount point: the widgets on this monitor
+    widgetList(m),
     h('section', {}, h('h3', {}, 'All monitors'),
       row('Wallpapers', { permonitor: 'Each monitor has its own', clone: 'The same one on every monitor', span: 'One stretched across all monitors' }[s.layout], seg(LAYOUTS, s.layout, (v) => edit((st) => setLayout(st, v)), 'Monitor layout')),
       row('Default fit', 'For monitors without their own', select(FITS, s.fit, (v) => edit((st) => { st.fit = v; }), 'Default fit'))),

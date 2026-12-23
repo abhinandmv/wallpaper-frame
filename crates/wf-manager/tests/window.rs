@@ -127,6 +127,11 @@ fn manager_window_answers_the_page_and_frees_webview2_on_close() {
     assert_eq!(res[0], items[0]["id"], "{res}");
     assert_eq!(res[1], items[0]["title"], "{res}");
     assert_eq!((&res[2], &res[3], &res[4]), (&Value::Bool(true), &Value::Bool(true), &Value::Bool(true)));
+    // A widget added from the tray and nudged with the keyboard is laid out by the app and saved.
+    let res = probe(&m, "(async () => { document.querySelector('[data-key=add-visualizer]').click(); await changes; const id = ui.widget, a = {...placeOf(id)}; widgetEl(id).dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', shiftKey: true, bubbles: true})); await changes; await save(); const b = placeOf(id), unit = unitPx(currentMonitor()); window.__probe = [ui.state.settings.widgets.map(w => w.kind), b.x - a.x === Math.round(10 * unit), b.y === a.y && b.width === a.width, document.querySelector('.insp h2').textContent, document.querySelectorAll('.w.sel .hd').length]; })()");
+    assert_eq!(res, serde_json::json!([["visualizer"], true, true, "Visualizer", 4]));
+    let res = probe(&m, "wf.call({op:'widget_layout', widgets: ui.state.settings.widgets, change: {do: 'move', id: ui.widget, to: [3, 300], snap: true}}).then(r => window.__probe = r)");
+    assert_eq!((&res["placed"][0]["x"], &res["guides"]["x"]), (&Value::from(0), &serde_json::json!([0])), "{res}");
     // The window takes its colours from that wallpaper's picture.
     let res = probe(&m, "const t0 = Date.now(), wait = setInterval(() => { const h = hues.get(ui.state.shown[m0]); if (h !== undefined || Date.now() - t0 > 8000) { clearInterval(wait); window.__probe = [h ?? 'none', document.documentElement.style.getPropertyValue('--h'), document.documentElement.style.getPropertyValue('--bg')]; } }, 50)");
     assert!(res[0].is_number() && res[1].as_str() == Some(&*res[0].to_string()) && res[2] == "", "{res}");
