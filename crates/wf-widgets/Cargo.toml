@@ -1,0 +1,10 @@
+[package]
+name = "wf-widgets"
+description = "Desktop widget logic: sizes, layout, snapping, what each shows, when it runs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wf-fit = { path = "../wf-fit" }
+wf-settings = { path = "../wf-settings" }

@@ -908,6 +908,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wf-widgets"
+version = "0.2.0"
+dependencies = [
+ "wf-fit",
+ "wf-settings",
+]
+
+[[package]]
 name = "wf-worker"
 version = "0.2.0"
 dependencies = [

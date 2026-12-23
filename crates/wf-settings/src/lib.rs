@@ -1,4 +1,4 @@
-//! User settings: load/save, validation, playlists, per-app rules, per-monitor choices.
+//! User settings: load/save, validation, playlists, per-app rules, per-monitor choices, widgets.
 //!
 //! [`Settings`] is plain data. [`Settings::tidy`] brings any value back into the
 //! allowed ranges; [`load`] and [`save`] call it so the file on disk and the value
@@ -204,6 +204,11 @@ pub struct AppRule {
     pub action: AppAction,
 }
 
+mod widget;
+pub use widget::{
+    AnchorX, AnchorY, FONT_RANGE, MAX_WIDGETS, OPACITY_RANGE, Widget, WidgetKind, fresh_widget_id,
+};
+
 /// Everything the user can configure.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -253,6 +258,9 @@ pub struct Settings {
     /// User property values per wallpaper id: `{ id: { key: value } }`, as project.json stores them.
     #[serde(deserialize_with = "or_default")]
     pub property_values: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+    /// Desktop widgets, on every monitor. Bad entries are dropped one by one on load.
+    #[serde(deserialize_with = "widget::list_de")]
+    pub widgets: Vec<Widget>,
 }
 
 impl Default for Settings {
@@ -280,6 +288,7 @@ impl Default for Settings {
             library_folders: Vec::new(),
             favourites: Vec::new(),
             property_values: BTreeMap::new(),
+            widgets: Vec::new(),
         }
     }
 }
@@ -348,6 +357,7 @@ impl Settings {
             .retain(|id| !id.trim().is_empty() && favs.insert(id.clone()));
         self.property_values
             .retain(|id, values| !id.trim().is_empty() && !values.is_empty());
+        widget::tidy_list(&mut self.widgets);
     }
 
     /// The wallpaper folder: the user's choice, else [`default_library_dir`].
