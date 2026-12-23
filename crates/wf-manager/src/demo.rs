@@ -77,6 +77,7 @@ impl DemoBackend {
         let mut me = DemoBackend {
             state: State {
                 monitors: monitors(),
+                has_battery: true,
                 library_folder: managed.to_string_lossy().into_owned(),
                 hotkeys: vec![
                     HotkeyInfo { action: "Pause / resume".into(), keys: "Ctrl+Alt+P".into() },
@@ -108,7 +109,8 @@ impl DemoBackend {
     }
 
     fn state(&self) -> Response {
-        Response::State { state: Box::new(self.state.clone()) }
+        let placed = crate::widgets::place(&self.state.settings.widgets, &self.state.monitors);
+        Response::State { state: Box::new(State { placed, ..self.state.clone() }) }
     }
 }
 
@@ -202,7 +204,7 @@ impl ManagerBackend for DemoBackend {
             | Request::WorkshopCopy { .. } => {
                 return Response::error("Workshop and online sources are not available in the demo");
             }
-            Request::Ready | Request::GetState | Request::PickPath { .. } => {}
+            Request::Ready | Request::GetState | Request::PickPath { .. } | Request::WidgetLayout { .. } | Request::ArrangeWidgets { .. } => {}
         }
         self.state()
     }

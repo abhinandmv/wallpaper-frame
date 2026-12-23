@@ -84,6 +84,9 @@ fn every_request() -> Vec<Request> {
         Request::OnlineDownload { source: "wallhaven".into(), id: "abc".into() },
         Request::CancelDownload { key: "wallhaven:abc".into() },
         Request::WorkshopCopy { ids: vec!["123".into()] },
+        Request::WidgetLayout { widgets: vec![wf_widgets::new_widget(wf_settings::WidgetKind::Clock, "A", [])], change: None },
+        Request::WidgetLayout { widgets: Vec::new(), change: Some(WidgetChange::Add { kind: wf_settings::WidgetKind::NowPlaying, monitor: "A".into(), at: Some((5, 6)) }) },
+        Request::ArrangeWidgets { monitor: r"\\.\DISPLAY1".into() },
     ]
 }
 
@@ -132,6 +135,11 @@ fn page_shaped_requests_parse() {
         (r#"{"seq":1,"req":{"op":"set_wallpaper","id":"x","monitor":null}}"#, Request::SetWallpaper { id: "x".into(), monitor: None }),
         (r#"{"seq":1,"req":{"op":"pick_path","pick":"exe"}}"#, Request::PickPath { pick: PickKind::Exe }),
         (r#"{"seq":1,"req":{"op":"workshop_search","query":{"text":"cyberpunk"}}}"#, Request::WorkshopSearch { query: RemoteQuery { text: "cyberpunk".into(), ..RemoteQuery::default() } }),
+        (r#"{"seq":1,"req":{"op":"widget_layout","widgets":[],"change":{"do":"resize","id":"w1","left":true,"top":false,"to":[3,-4],"snap":true}}}"#,
+            Request::WidgetLayout { widgets: Vec::new(), change: Some(WidgetChange::Resize { id: "w1".into(), left: true, top: false, to: (3, -4), snap: true }) }),
+        (r#"{"seq":1,"req":{"op":"widget_layout","widgets":[],"change":{"do":"place","id":"w1","x":12.5}}}"#,
+            Request::WidgetLayout { widgets: Vec::new(), change: Some(WidgetChange::Place { id: "w1".into(), x: Some(12.5), y: None, width: None, height: None }) }),
+        (r#"{"seq":1,"req":{"op":"arrange_widgets","monitor":"A"}}"#, Request::ArrangeWidgets { monitor: "A".into() }),
     ];
     for (text, want) in cases {
         assert_eq!(parse_incoming(text).unwrap().req, want, "{text}");
@@ -164,6 +172,11 @@ fn every_response_and_event_round_trips_through_json() {
         Response::State { state: Box::new(sample_state()) },
         Response::Path { path: Some(r"C:\a.exe".into()) },
         Response::Path { path: None },
+        Response::WidgetLayout {
+            widget: Some(wf_widgets::new_widget(wf_settings::WidgetKind::Date, "A", [])),
+            placed: vec![PlacedWidget { id: "w1".into(), monitor: "A".into(), x: 1, y: 2, width: 3, height: 4, font_px: 5.5 }],
+            guides: Guides { x: vec![32], y: Vec::new() },
+        },
         Response::error("nope"),
     ];
     for res in responses {

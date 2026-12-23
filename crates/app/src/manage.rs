@@ -10,6 +10,7 @@ use wf_library::{Item, Kind, Manifest, Setting};
 use wf_manager::Request;
 use wf_manager::ipc::{NoticeLevel, RemoteItem, RemotePage, RemoteQuery, WallpaperInfo};
 use wf_settings::Settings;
+use wf_system::stats::Battery;
 use wf_workshop::{
     CommonsSet, NasaQuery, PicturePage, WallhavenQuery, WikimediaQuery, WorkshopPage, WorkshopQuery, WorkshopSort,
 };
@@ -48,6 +49,8 @@ pub enum Effect {
     OpenDir(PathBuf),
     /// Open [`store_url`] for the current Steam state.
     OpenSteamStore,
+    /// Arrange this monitor's widgets on the real desktop.
+    ArrangeWidgets(String),
     CheckUpdates,
     InstallUpdate,
 }
@@ -162,7 +165,9 @@ pub fn plan(
         Request::CancelDownload { key } => vec![Effect::Cancel(key)],
         Request::WorkshopCopy { ids } if ids.is_empty() => return Err("Choose Workshop wallpapers to copy first.".into()),
         Request::WorkshopCopy { ids } => vec![Effect::CopyWorkshop(ids)],
-        Request::Ready | Request::GetState | Request::PickPath { .. } => Vec::new(),
+        Request::ArrangeWidgets { monitor } => vec![Effect::ArrangeWidgets(monitor)],
+        // Answered by the manager itself.
+        Request::Ready | Request::GetState | Request::PickPath { .. } | Request::WidgetLayout { .. } => Vec::new(),
     })
 }
 
@@ -272,6 +277,11 @@ pub fn from_page(mut page: Settings, items: &[Item], fill: &BTreeMap<String, Str
     page.screens.retain(|_, sc| *sc != wf_settings::Screen::default());
     page.playlists.iter_mut().flat_map(|p| p.items.iter_mut()).for_each(to_path);
     page
+}
+
+/// Whether to offer the battery widget: always, unless Windows says there is no battery.
+pub fn has_battery(reading: Option<Battery>) -> bool {
+    reading != Some(Battery::Absent)
 }
 
 // ---- user properties ----
@@ -642,6 +652,7 @@ mod tests {
         assert_eq!(run(add, &mut s, &[], m).unwrap(), [Effect::AddWallpapers(vec![PathBuf::from(r"C:\a.mp4")])]);
         assert_eq!(run(Request::OpenSteamStore, &mut s, &[], m).unwrap(), [Effect::OpenSteamStore]);
         assert_eq!(run(Request::NextWallpaper { monitor: Some("M".into()) }, &mut s, &[], m).unwrap(), [Effect::Next(Some("M".into()))]);
+        assert_eq!(run(Request::ArrangeWidgets { monitor: "M".into() }, &mut s, &[], m).unwrap(), [Effect::ArrangeWidgets("M".into())]);
         assert_eq!(run(Request::CheckUpdates, &mut s, &[], m).unwrap(), [Effect::CheckUpdates]);
         assert_eq!(run(Request::InstallUpdate, &mut s, &[], m).unwrap(), [Effect::InstallUpdate]);
         assert!(run(Request::WorkshopSubscribe { id: "../x".into() }, &mut s, &[], m).is_err());
@@ -654,6 +665,28 @@ mod tests {
         );
         let bad = RemoteQuery { source: "evil".into(), ..RemoteQuery::default() };
         assert!(run(Request::OnlineSearch { query: bad }, &mut s, &[], m).is_err());
+    }
+
+    #[test]
+    fn widgets_travel_with_the_settings() {
+        let w = wf_settings::Widget {
+            opacity: 0.5,
+            ..serde_json::from_value(json!({ "id": "w1", "kind": "clock", "monitor": "A", "x": 5 })).unwrap()
+        };
+        let mut s = Settings { widgets: vec![w], ..Settings::default() };
+        s.tidy();
+        let page = to_page(&s, &[], &BTreeMap::new());
+        assert_eq!(page.widgets, s.widgets);
+        let mut now = Settings::default();
+        run(Request::SaveSettings { settings: page }, &mut now, &[], Path::new("")).unwrap();
+        assert_eq!(now.widgets, s.widgets);
+    }
+
+    #[test]
+    fn the_battery_widget_is_offered_unless_there_is_no_battery() {
+        assert!(!has_battery(Some(Battery::Absent)));
+        assert!(has_battery(Some(Battery::Present { percent: 80, charging: false, plugged_in: true })));
+        assert!(has_battery(None), "unknown");
     }
 
     #[test]

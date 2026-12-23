@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wf_library::Item;
-use wf_settings::Settings;
+use wf_settings::{Settings, Widget, WidgetKind};
 
 use crate::guard;
 use crate::palette::Theme;
@@ -126,6 +126,64 @@ pub enum Request {
     WorkshopCopy {
         ids: Vec<String>,
     },
+    /// Lays out `widgets` (the page's copy, which may be newer than what is saved) after
+    /// `change`. Answered by the manager itself with [`Response::WidgetLayout`]; saves nothing,
+    /// so it also does for every step of a drag. The page keeps a result with `SaveSettings`.
+    WidgetLayout {
+        widgets: Vec<Widget>,
+        #[serde(default)]
+        change: Option<WidgetChange>,
+    },
+    /// Arrange this monitor's widgets on the real desktop.
+    ArrangeWidgets {
+        monitor: String,
+    },
+}
+
+/// One change to a widget. `to` and `at` are pixels from the monitor's top left corner.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum WidgetChange {
+    /// A new widget centred on `at`, else in the middle of the monitor.
+    Add {
+        kind: WidgetKind,
+        monitor: String,
+        #[serde(default)]
+        at: Option<(i32, i32)>,
+    },
+    /// Drag so that its top left corner is at `to`.
+    Move { id: String, to: (i32, i32), snap: bool },
+    /// Drag a corner (the `left` or right, `top` or bottom one) to `to`.
+    Resize { id: String, left: bool, top: bool, to: (i32, i32), snap: bool },
+    /// Font size in 96-dpi units; the box scales along.
+    Font { id: String, size: f32 },
+    /// Typed left, top, width or height, in 96-dpi units.
+    Place {
+        id: String,
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+        #[serde(default)]
+        width: Option<f32>,
+        #[serde(default)]
+        height: Option<f32>,
+    },
+    Monitor { id: String, monitor: String },
+}
+
+impl WidgetChange {
+    /// The widget it changes; empty for a new one.
+    pub fn id(&self) -> &str {
+        match self {
+            WidgetChange::Add { .. } => "",
+            WidgetChange::Move { id, .. }
+            | WidgetChange::Resize { id, .. }
+            | WidgetChange::Font { id, .. }
+            | WidgetChange::Place { id, .. }
+            | WidgetChange::Monitor { id, .. } => id,
+        }
+    }
 }
 
 /// What [`Request::PickPath`] picks.
@@ -146,6 +204,8 @@ pub enum Response {
     State { state: Box<State> },
     /// `None` when the picker was cancelled.
     Path { path: Option<String> },
+    /// `widget` is the changed or new one as it should be stored.
+    WidgetLayout { widget: Option<Widget>, placed: Vec<PlacedWidget>, guides: Guides },
     Error { message: String },
 }
 
@@ -155,6 +215,29 @@ impl Response {
             message: message.into(),
         }
     }
+}
+
+/// Where a widget is drawn, in pixels from the top left corner of `monitor`. Its text is
+/// aligned to its `anchor_x`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlacedWidget {
+    pub id: String,
+    /// The monitor it is on right now: the main one while its own is not connected.
+    pub monitor: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub font_px: f32,
+}
+
+/// Lines a dragged widget snapped to: vertical ones at `x`, horizontal ones at `y`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Guides {
+    pub x: Vec<i32>,
+    pub y: Vec<i32>,
 }
 
 /// Something the app tells the page without being asked.
@@ -275,6 +358,10 @@ pub struct State {
     /// wallpaper isn't in the Library or the Workshop list).
     pub shown: BTreeMap<String, String>,
     pub settings: Settings,
+    /// Where `settings.widgets` are drawn, hidden ones included.
+    pub placed: Vec<PlacedWidget>,
+    /// False on a PC without a battery.
+    pub has_battery: bool,
     /// The wallpaper folder the Library shows.
     pub library_folder: String,
     /// Installed Steam Workshop wallpapers (not part of the Library).
@@ -326,6 +413,10 @@ pub struct MonitorInfo {
     pub width: i32,
     pub height: i32,
     pub primary: bool,
+    /// 96 at 100% scaling.
+    pub dpi: u32,
+    /// Pixels at the bottom that the taskbar takes.
+    pub reserved_bottom: i32,
 }
 
 /// One library wallpaper as the page sees it.
