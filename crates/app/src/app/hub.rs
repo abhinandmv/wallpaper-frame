@@ -13,11 +13,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_NULL};
+use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, PostMessageW, WM_NULL};
 use wf_manager::ipc::{HotkeyInfo, NoticeLevel, RemoteQuery, State};
 use wf_manager::{Event, Manager, ManagerBackend, Request, Response};
 use wf_system::hotkeys::{self, Shortcut};
 use wf_system::{startup, stats};
+use wf_worker::Command;
 use wf_workshop::{Picture, PicturePage, WatchHandle, WorkshopPage};
 
 use super::App;
@@ -485,8 +486,16 @@ impl App {
             }
             Effect::AddWallpapers(paths) => self.add_wallpapers(paths, false),
             Effect::CopyWorkshop(ids) => self.copy_workshop(&ids)?,
-            // Stub: the "arrange on the real desktop" mode starts here, for the monitor with this id.
-            Effect::ArrangeWidgets(_monitor) => {}
+            Effect::ArrangeWidgets(monitor) => {
+                self.sync_worker(); // it starts from the widgets as they are now
+                if let Some(pid) = self.worker.worker_pid() {
+                    // SAFETY: lets the worker's window take the keyboard from ours; may be refused.
+                    let _ = unsafe { AllowSetForegroundWindow(pid) };
+                }
+                self.worker
+                    .send(Command::ArrangeWidgets { monitor })
+                    .map_err(|_| "The desktop isn't ready yet. Try again in a moment.")?;
+            }
             Effect::OpenDir(dir) => {
                 std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
                 system::open(&dir.to_string_lossy())?;

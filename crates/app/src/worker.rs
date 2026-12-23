@@ -24,6 +24,7 @@ use wf_quality::{Governor, QualityKnobs};
 use wf_settings::{MonitorLayout, Settings};
 use wf_worker::{Command, Report, WallpaperState, WorkerLink};
 
+use crate::arrange::stage::Stage;
 use crate::desktop;
 use crate::gfx::{self, Gfx};
 use crate::gpu::{Gpu, Surface};
@@ -34,6 +35,8 @@ use crate::source::{Playback, Source};
 use crate::system::{self, Monitor};
 use crate::tray::{self, Cmd};
 use crate::widgets::{self, Widgets};
+
+mod arranging;
 
 const HOUSEKEEPING_EVERY: Duration = Duration::from_secs(1);
 /// Media Foundation keeps allocating for a moment after a file opens; trim after that.
@@ -53,6 +56,8 @@ struct Changes {
     playback: Vec<(String, Verdict, bool)>,
     paused_all: Option<bool>,
     pings: Vec<u64>,
+    /// Open the arrange view on this monitor.
+    arrange: Option<String>,
     shutdown: bool,
 }
 
@@ -82,6 +87,7 @@ impl Changes {
             }
             Command::Pause => self.paused_all = Some(true),
             Command::Resume => self.paused_all = Some(false),
+            Command::ArrangeWidgets { monitor } => self.arrange = Some(monitor),
             Command::Ping { id } => self.pings.push(id),
             Command::Shutdown => self.shutdown = true,
         }
@@ -165,6 +171,9 @@ pub struct Worker {
     surfaces: Vec<Option<Surface>>,
     /// Desktop widgets, in front of the wallpaper windows.
     widgets: Widgets,
+    /// "Arrange on real desktop", while it is open, and one that is closing.
+    arranging: Option<arranging::Arranging>,
+    old_stage: Option<Stage>,
     gpu: Gpu,
     /// Our hidden window: display changes and Explorer restarts arrive here.
     host: HWND,
@@ -254,8 +263,10 @@ pub fn run() {
             }
         }
         for cmd in tray::take_commands() {
-            if cmd == Cmd::Reattach {
-                w.reattach();
+            match cmd {
+                Cmd::Reattach => w.reattach(),
+                Cmd::Locked(true) => w.stop_arranging(false),
+                _ => {}
             }
         }
         w.link.tick();
@@ -310,6 +321,8 @@ impl Worker {
             loading: HashMap::new(),
             surfaces: Vec::new(),
             widgets: Widgets::default(),
+            arranging: None,
+            old_stage: None,
             gpu,
             host,
             link,
@@ -402,6 +415,9 @@ impl Worker {
                 g.set_values(&self.settings.property_values);
             }
         }
+        if let Some(monitor) = c.arrange {
+            self.arrange(&monitor);
+        }
         false
     }
 
@@ -435,6 +451,8 @@ impl Worker {
 
     /// Recreates the graphics device on the adapter the settings ask for, and everything on it.
     fn switch_gpu(&mut self) {
+        self.stop_arranging(false);
+        self.old_stage = None;
         self.gfx.clear();
         self.loading.clear();
         self.sources.clear();
@@ -450,6 +468,8 @@ impl Worker {
 
     /// Recreates one wallpaper window per monitor behind the desktop icons.
     fn reattach(&mut self) {
+        self.stop_arranging(false);
+        self.old_stage = None;
         self.lives.clear();
         self.surfaces.clear();
         self.widgets.clear();
@@ -751,7 +771,11 @@ impl Worker {
     /// wallpaper windows.
     fn sync_widgets(&mut self) {
         let Some(target) = self.target else { return };
-        self.widgets.sync(&self.gpu, target, &self.monitors, &self.settings.widgets);
+        let (list, stage) = match &self.arranging {
+            Some(a) => (a.board.widgets(), Some((a.board.monitor().id.as_str(), &a.stage.widgets))),
+            None => (self.settings.widgets.as_slice(), None),
+        };
+        self.widgets.sync(&self.gpu, target, &self.monitors, list, stage);
         desktop::keep_in_front(&self.widgets.windows(), target);
     }
 
@@ -759,7 +783,7 @@ impl Worker {
     /// monitors' current scaling and taskbar.
     fn look_after_widgets(&mut self) {
         let (windows, Some(target)) = (self.widgets.windows(), self.target) else { return };
-        if windows.is_empty() {
+        if windows.is_empty() && self.arranging.is_none() {
             return;
         }
         desktop::keep_in_front(&windows, target);
@@ -769,6 +793,7 @@ impl Worker {
         let same = now.len() == self.monitors.len() && now.iter().zip(&self.monitors).all(|(a, b)| (&a.id, a.rect) == (&b.id, b.rect));
         if same && now != self.monitors {
             self.monitors = now;
+            self.stop_arranging(false); // it was laid out for the old ones
             self.sync_widgets();
         }
     }
@@ -825,6 +850,7 @@ impl Worker {
 
     /// Timers: housekeeping, loaded scenes, scene sounds, delayed memory trim, playback errors.
     fn tick(&mut self, now: Instant) {
+        self.tick_arranging();
         if now >= self.next_housekeeping {
             self.next_housekeeping = now + HOUSEKEEPING_EVERY;
             if let Some(t) = self.target {
@@ -904,6 +930,7 @@ impl Worker {
         }
         self.render_gfx(now);
         self.widgets.update(&self.gpu, now, self.media.as_ref());
+        self.render_arranging();
     }
 
     /// Scenes and models whose next frame is due, each drawn once per monitor showing it;
@@ -954,6 +981,8 @@ impl Worker {
 
     /// Removes our windows so the normal wallpaper shows again.
     fn shut_down(&mut self) {
+        self.arranging = None;
+        self.old_stage = None;
         self.capture = None;
         self.media = None;
         self.lives.clear(); // closes pages and programs
@@ -1036,6 +1065,8 @@ mod tests {
         let props = json!({ "entry": r"C:\w\index.html", "changes": { "speed": { "value": 2 } } });
         c.add(Command::SetProperties { monitor: "A".into(), properties: props }).unwrap();
         c.add(Command::Ping { id: 4 }).unwrap();
+        c.add(Command::ArrangeWidgets { monitor: "B".into() }).unwrap();
+        assert_eq!(c.arrange.as_deref(), Some("B"));
         assert_eq!(c.settings, Some(s));
         assert_eq!(c.wallpapers, [("A".to_string(), Some(r"C:\v.mp4".to_string())), ("B".to_string(), None)]);
         assert_eq!(c.playback, [("A".to_string(), Verdict::Pause(Why::Manual), true), ("B".to_string(), Verdict::PlayMuted, false)]);

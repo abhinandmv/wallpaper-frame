@@ -9,6 +9,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Globalization::{
     ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SMONTHDAY, TIME_NOSECONDS, TIME_NOTIMEMARKER,
 };
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 use windows::core::{PCWSTR, w};
 use wf_media::{MediaWatcher, NowPlaying, Playback};
@@ -21,7 +22,7 @@ use crate::gpu::{Gpu, Overlay, OverlayRoot};
 use crate::system::Monitor;
 use draw::Look;
 
-mod draw;
+pub mod draw;
 
 /// How often CPU, memory, network and battery are read.
 const SAMPLE_EVERY: Duration = Duration::from_secs(2);
@@ -50,10 +51,12 @@ struct Layer {
     // Field order matters: the surfaces go before the window.
     items: Vec<Item>,
     root: OverlayRoot,
-    window: Window,
+    /// `None` while its widgets are being arranged: then they hang on the arrange view.
+    window: Option<Window>,
 }
 
-struct Window(HWND);
+/// One of our windows, destroyed when dropped.
+pub struct Window(pub HWND);
 
 impl Drop for Window {
     fn drop(&mut self) {
@@ -88,12 +91,15 @@ pub struct Widgets {
     look_again: bool,
     /// Surfaces came, went or moved since the last [`Gpu::commit`].
     uncommitted: bool,
+    /// Windows whose widgets moved to another one, kept until that shows them.
+    left: Vec<Layer>,
 }
 
 impl Widgets {
     /// Matches windows and surfaces to the settings and monitors. Keeps what still fits, so
-    /// it is cheap to call whenever something might have changed.
-    pub fn sync(&mut self, gpu: &Gpu, target: desktop::Target, monitors: &[Monitor], list: &[Widget]) {
+    /// it is cheap to call whenever something might have changed. `stage` is the monitor being
+    /// arranged and where its widgets go meanwhile.
+    pub fn sync(&mut self, gpu: &Gpu, target: desktop::Target, monitors: &[Monitor], list: &[Widget], stage: Option<(&str, &OverlayRoot)>) {
         let ids: Vec<&str> = monitors.iter().map(|m| m.id.as_str()).collect();
         let main = monitors.iter().find(|m| m.primary).or(monitors.first()).map_or("", |m| m.id.as_str());
         let mut old = std::mem::take(&mut self.layers);
@@ -102,11 +108,20 @@ impl Widgets {
             if here.is_empty() {
                 continue;
             }
-            let layer = match old.iter().position(|l| l.monitor == m.id) {
-                Some(i) => Some(old.swap_remove(i)),
-                None => Layer::new(gpu, target, m),
+            let stage = stage.filter(|s| s.0 == m.id).map(|s| s.1);
+            let mut kept = old.iter().position(|l| l.monitor == m.id).map(|i| old.swap_remove(i));
+            let mut layer = match kept.take_if(|l| l.hangs_on(stage)) {
+                Some(layer) => layer,
+                None => {
+                    let Some(mut new) = Layer::new(gpu, target, m, stage) else { continue };
+                    if let Some(mut from) = kept {
+                        new.items = std::mem::take(&mut from.items);
+                        new.items.retain_mut(|i| i.overlay.hang_on(&new.root).is_ok());
+                        self.left.push(from);
+                    }
+                    new
+                }
             };
-            let Some(mut layer) = layer else { continue };
             let mut before = std::mem::take(&mut layer.items);
             for w in here {
                 let kept = before.iter().position(|i| i.widget.id == w.id && i.widget.kind == w.kind).map(|i| before.swap_remove(i));
@@ -128,7 +143,7 @@ impl Widgets {
     }
 
     pub fn windows(&self) -> Vec<HWND> {
-        self.layers.iter().map(|l| l.window.0).collect()
+        self.layers.iter().filter_map(|l| l.window.as_ref()).map(|w| w.0).collect()
     }
 
     /// Starts and stops widgets; `conditions` tells what is going on on a monitor.
@@ -238,15 +253,33 @@ impl Widgets {
         }
         if std::mem::take(&mut self.uncommitted) {
             let _ = gpu.commit(); // new surfaces replace old ones only now, with a picture in them
+            if !self.left.is_empty() {
+                // SAFETY: waits for the window manager's next frame, which shows the commit.
+                let _ = unsafe { DwmFlush() };
+                self.left.clear();
+            }
         }
     }
 }
 
 impl Layer {
-    fn new(gpu: &Gpu, target: desktop::Target, m: &Monitor) -> Option<Self> {
-        let window = Window(desktop::create_widget_window(target, m.rect)?);
-        let root = gpu.overlay_root(window.0).ok()?;
+    fn new(gpu: &Gpu, target: desktop::Target, m: &Monitor, stage: Option<&OverlayRoot>) -> Option<Self> {
+        let (root, window) = match stage {
+            Some(root) => (root.clone(), None),
+            None => {
+                let window = Window(desktop::create_widget_window(target, m.rect)?);
+                (gpu.overlay_root(window.0, true).ok()?, Some(window))
+            }
+        };
         Some(Self { monitor: m.id.clone(), items: Vec::new(), root, window })
+    }
+
+    /// Whether its widgets are where they belong: on `stage`, or without one on the desktop.
+    fn hangs_on(&self, stage: Option<&OverlayRoot>) -> bool {
+        match stage {
+            Some(root) => self.root == *root,
+            None => self.window.is_some(),
+        }
     }
 }
 

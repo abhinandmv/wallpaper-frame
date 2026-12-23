@@ -16,7 +16,7 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextLayout, IDWriteTextLayout1, IDWriteTypography,
 };
 use windows::core::{BOOL, Interface, PCWSTR, Result, w};
-use wf_widgets::{AnchorX, BAR_STEPS, Content};
+use wf_widgets::{AnchorX, BAR_STEPS, Content, Rect};
 
 use crate::gpu::{Gpu, Overlay};
 
@@ -67,6 +67,8 @@ struct Canvas<'a> {
     pen: &'a Pen,
     d2d: &'a ID2D1DeviceContext,
     brush: ID2D1SolidColorBrush,
+    /// Where text starts, and the room it has.
+    left: f32,
     width: f32,
 }
 
@@ -106,19 +108,31 @@ impl Pen {
         result
     }
 
+    pub fn brush(&self, d2d: &ID2D1DeviceContext, rgb: u32) -> Result<ID2D1SolidColorBrush> {
+        let [_, r, g, b] = rgb.to_be_bytes().map(|c| f32::from(c) / 255.0);
+        // SAFETY: creates a brush on our own context.
+        unsafe { d2d.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a: 1.0 }, None) }
+    }
+
+    /// A line of text in the middle of `r`, for what is drawn around widgets while arranging.
+    pub fn label(&self, d2d: &ID2D1DeviceContext, text: &str, r: Rect, px: f32, align: AnchorX, rgb: u32) -> Result<()> {
+        let canvas = Canvas { pen: self, d2d, brush: self.brush(d2d, rgb)?, left: r.x as f32, width: r.width as f32 };
+        let top = r.y as f32 + (r.height as f32 - LINE * px) / 2.0;
+        canvas.text(text, top, px, DWRITE_FONT_WEIGHT_NORMAL, align, TooWide::Shrink)
+    }
+
     /// The widget without its halo, as drawing commands.
     pub fn record(&self, gpu: &Gpu, (width, height): (f32, f32), look: &Look, content: &Content) -> Result<ID2D1CommandList> {
         let d2d = gpu.d2d();
-        let [_, r, g, b] = look.rgb.to_be_bytes().map(|c| f32::from(c) / 255.0);
         // SAFETY: records into our own command list; the target is unbound before returning.
         unsafe {
             let list = d2d.CreateCommandList()?;
-            let brush = d2d.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a: 1.0 }, None)?;
+            let brush = self.brush(d2d, look.rgb)?;
             d2d.SetTarget(&list);
             d2d.BeginDraw();
             // ClearType needs an opaque background.
             d2d.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let painted = Canvas { pen: self, d2d, brush, width }.paint(content, height, look);
+            let painted = Canvas { pen: self, d2d, brush, left: 0.0, width }.paint(content, height, look);
             let ended = d2d.EndDraw(None, None);
             d2d.SetTarget(None::<&ID2D1Image>);
             painted.and(ended)?;
@@ -251,7 +265,7 @@ impl Canvas<'_> {
         let mut layout = self.lay_out(&wide, px, weight, align, too_wide)?;
         let mut size = DWRITE_TEXT_METRICS::default();
         let mut at = D2D1_ELLIPSE::default().point;
-        at.Y = top;
+        (at.X, at.Y) = (self.left, top);
         // SAFETY: Direct2D drawing between BeginDraw and EndDraw (see `Pen::record`).
         unsafe {
             layout.GetMetrics(&mut size)?;

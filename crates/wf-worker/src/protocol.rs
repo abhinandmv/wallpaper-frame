@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::io::{self, Read, Write};
 
 /// Bump on any incompatible change to [`Command`], [`Report`] or framing.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 /// Largest frame body either side will write or accept.
 pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 
@@ -69,6 +69,13 @@ pub enum Command {
     },
     Pause,
     Resume,
+    /// Let the user arrange the desktop widgets on `monitor` itself, full-screen. Without a
+    /// known one it opens on the main monitor. Not replayed: a worker that dies meanwhile
+    /// leaves the saved layout as it was.
+    ArrangeWidgets {
+        #[serde(default)]
+        monitor: String,
+    },
     Ping {
         id: u64,
     },
@@ -114,6 +121,16 @@ pub enum Report {
         preset: String,
         adapter: String,
     },
+    /// The user finished [`Command::ArrangeWidgets`]: the widgets they changed, and the ids of
+    /// those they removed.
+    WidgetsArranged {
+        #[serde(default)]
+        changed: Vec<Value>,
+        #[serde(default)]
+        removed: Vec<String>,
+    },
+    /// Arranging ended without changes.
+    ArrangeCancelled,
     Pong {
         id: u64,
     },
@@ -195,6 +212,9 @@ mod tests {
             },
             Command::Pause,
             Command::Resume,
+            Command::ArrangeWidgets {
+                monitor: r"\\.\DISPLAY1".into(),
+            },
             Command::Ping { id: 9 },
             Command::Shutdown,
         ];
@@ -225,6 +245,11 @@ mod tests {
                 preset: "High".into(),
                 adapter: "GPU".into(),
             },
+            Report::WidgetsArranged {
+                changed: vec![json!({"id": "w1", "x": 4.5})],
+                removed: vec!["w2".into()],
+            },
+            Report::ArrangeCancelled,
             Report::Pong { id: 1 },
         ];
         for r in &reports {
@@ -243,6 +268,23 @@ mod tests {
             widgets_paused: false,
         };
         assert_eq!(serde_json::from_value::<Command>(old).unwrap(), want);
+    }
+
+    #[test]
+    fn arranging_messages_may_leave_fields_out() {
+        assert_eq!(
+            serde_json::from_value::<Command>(json!({"type": "arrange_widgets"})).unwrap(),
+            Command::ArrangeWidgets {
+                monitor: String::new()
+            }
+        );
+        assert_eq!(
+            serde_json::from_value::<Report>(json!({"type": "widgets_arranged"})).unwrap(),
+            Report::WidgetsArranged {
+                changed: Vec::new(),
+                removed: Vec::new()
+            }
+        );
     }
 
     #[test]

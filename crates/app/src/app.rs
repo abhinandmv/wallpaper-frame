@@ -19,6 +19,7 @@ use wf_worker::{Command, Report, Status, Supervisor, WallpaperState, WorkerSpec}
 use crate::desktop;
 use crate::library::{self, Entry};
 use crate::live::{self, Approvals, What};
+use crate::manage;
 use crate::plan::{self, ALL_SCREENS};
 use crate::playlist::{Playlists, Rng};
 use crate::system::{self, Monitor};
@@ -91,6 +92,8 @@ enum Heard {
     /// This wallpaper can't be shown; stop sending it until it is picked again.
     Failed(String),
     Quality { preset: String, adapter: String },
+    /// "Arrange on real desktop" was saved: changed widgets and the ids of removed ones.
+    Arranged { changed: Vec<Value>, removed: Vec<String> },
     Nothing,
 }
 
@@ -100,6 +103,7 @@ fn heard(r: Report) -> Heard {
         Report::Notice { message } => Heard::Notice(NoticeLevel::Info, message),
         Report::WallpaperState { state: WallpaperState::Failed, detail: Some(path), .. } => Heard::Failed(path),
         Report::Quality { preset, adapter } => Heard::Quality { preset, adapter },
+        Report::WidgetsArranged { changed, removed } => Heard::Arranged { changed, removed },
         _ => Heard::Nothing,
     }
 }
@@ -318,6 +322,12 @@ impl App {
                 Heard::Quality { preset, adapter } => {
                     (self.quality_now, self.gpu_in_use) = (preset, adapter);
                     self.publish();
+                }
+                Heard::Arranged { changed, removed } => {
+                    if manage::arranged(&mut self.settings, &changed, &removed) {
+                        self.save();
+                        self.publish();
+                    }
                 }
                 Heard::Nothing => {}
             }
@@ -653,6 +663,10 @@ mod tests {
         assert_eq!(heard(Report::Notice { message: "n".into() }), Heard::Notice(NoticeLevel::Info, "n".into()));
         let q = Report::Quality { preset: "High".into(), adapter: "GPU".into() };
         assert_eq!(heard(q), Heard::Quality { preset: "High".into(), adapter: "GPU".into() });
+        let (changed, removed) = (vec![json!({"id": "w1"})], vec!["w2".to_string()]);
+        let done = Report::WidgetsArranged { changed: changed.clone(), removed: removed.clone() };
+        assert_eq!(heard(done), Heard::Arranged { changed, removed });
+        assert_eq!(heard(Report::ArrangeCancelled), Heard::Nothing);
         assert_eq!(heard(Report::Heartbeat { ram_bytes: 1, cpu_percent: 0.0 }), Heard::Nothing);
     }
 }

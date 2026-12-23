@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use wf_library::{Item, Kind, Manifest, Setting};
 use wf_manager::Request;
 use wf_manager::ipc::{NoticeLevel, RemoteItem, RemotePage, RemoteQuery, WallpaperInfo};
-use wf_settings::Settings;
+use wf_settings::{Settings, Widget};
 use wf_system::stats::Battery;
 use wf_workshop::{
     CommonsSet, NasaQuery, PicturePage, WallhavenQuery, WikimediaQuery, WorkshopPage, WorkshopQuery, WorkshopSort,
@@ -202,6 +202,22 @@ pub fn own_path(item: &Item) -> PathBuf {
         (None, Some(entry)) => entry.clone(),
         _ => item.folder.clone(),
     }
+}
+
+/// Takes over what "Arrange on real desktop" changed: places and sizes of widgets that still
+/// exist, and removals. Entries that make no sense are left out. True when anything changed.
+pub fn arranged(s: &mut Settings, changed: &[Value], removed: &[String]) -> bool {
+    let before = s.widgets.clone();
+    for new in changed.iter().filter_map(|v| serde_json::from_value::<Widget>(v.clone()).ok()) {
+        if let Some(w) = s.widgets.iter_mut().find(|w| w.id == new.id) {
+            // The rest may have been edited in the window meanwhile.
+            let Widget { anchor_x, anchor_y, x, y, width, height, font_size, .. } = new;
+            *w = Widget { anchor_x, anchor_y, x, y, width, height, font_size, ..w.clone() };
+        }
+    }
+    s.widgets.retain(|w| !removed.contains(&w.id));
+    s.tidy();
+    s.widgets != before
 }
 
 // ---- paths in settings vs. ids on the page ----

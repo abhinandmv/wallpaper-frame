@@ -122,7 +122,9 @@ impl Replay {
             }
             Command::Pause => self.paused = true,
             Command::Resume => self.paused = false,
-            Command::Ping { .. } | Command::Shutdown => return false,
+            Command::ArrangeWidgets { .. } | Command::Ping { .. } | Command::Shutdown => {
+                return false;
+            }
         }
         true
     }
@@ -832,6 +834,9 @@ mod tests {
         assert!(r.record(&wp("b", "3")));
         assert!(r.record(&Command::Pause));
         assert!(!r.record(&Command::Ping { id: 1 }));
+        assert!(!r.record(&Command::ArrangeWidgets {
+            monitor: "a".into()
+        }));
         let got: Vec<_> = r.commands().cloned().collect();
         assert_eq!(got, vec![wp("a", "2"), wp("b", "3"), Command::Pause]);
         r.record(&Command::Resume);

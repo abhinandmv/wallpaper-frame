@@ -69,6 +69,7 @@ impl Drop for Surface {
 }
 
 /// Where the [`Overlay`]s of one widget window hang.
+#[derive(Clone, PartialEq)]
 pub struct OverlayRoot {
     _target: IDCompositionTarget,
     visual: IDCompositionVisual,
@@ -90,6 +91,18 @@ impl Overlay {
             self.visual.SetOffsetX2(x as f32)?;
             self.visual.SetOffsetY2(y as f32)
         }
+    }
+
+    /// Moves it to another window, picture and all: at the next [`Gpu::commit`] it leaves the
+    /// one and shows on the other in the same frame.
+    pub fn hang_on(&mut self, root: &OverlayRoot) -> Result<()> {
+        // SAFETY: takes our visual out of one of our trees and puts it into another.
+        unsafe {
+            self.root.RemoveVisual(&self.visual)?;
+            root.visual.AddVisual(&self.visual, false, None::<&IDCompositionVisual>)?;
+        }
+        self.root = root.visual.clone();
+        Ok(())
     }
 }
 
@@ -183,11 +196,12 @@ impl Gpu {
         }
     }
 
-    /// Prepares the widget window `hwnd` for overlays.
-    pub fn overlay_root(&self, hwnd: HWND) -> Result<OverlayRoot> {
+    /// Prepares the window `hwnd` for overlays. A window can have two roots, one in `front` of
+    /// the other.
+    pub fn overlay_root(&self, hwnd: HWND, front: bool) -> Result<OverlayRoot> {
         // SAFETY: COM calls creating resources bound to our own window.
         unsafe {
-            let target = self.dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let target = self.dcomp.CreateTargetForHwnd(hwnd, front)?;
             let visual = self.dcomp.CreateVisual()?;
             target.SetRoot(&visual)?;
             Ok(OverlayRoot { _target: target, visual })

@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOSIZE, SendMessageTimeoutW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TRANSPARENT,
 };
-use windows::core::{BOOL, w};
+use windows::core::{BOOL, PCWSTR, w};
 
 /// Where wallpaper windows go: their parent, and the icon view to stay under when it shares
 /// that parent.
@@ -268,9 +268,16 @@ pub fn pressed_on_desktop(pt: POINT) -> bool {
     }
 }
 
-/// True when the foreground window sits inside one of our wallpaper windows (which the worker
-/// process owns): an embedded program keeps the focus it had as a top-level window, and must
-/// not count as a fullscreen app.
+/// Class of the full-screen windows of "Arrange on real desktop".
+pub const ARRANGE_CLASS: PCWSTR = w!("WallpaperFrameArrange");
+
+/// Classes of the worker's windows, which must not count as a fullscreen app.
+fn is_our_class(class: &str) -> bool {
+    matches!(class, "WallpaperFrameSurface" | "WallpaperFrameArrange")
+}
+
+/// True when the foreground window is the worker's, or sits inside one of its wallpaper
+/// windows: an embedded program keeps the focus it had as a top-level window.
 pub fn foreground_is_ours() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GA_PARENT, GetAncestor};
     // SAFETY: read-only window queries.
@@ -280,7 +287,7 @@ pub fn foreground_is_ours() -> bool {
             if w.is_invalid() {
                 break;
             }
-            if class_of(w) == "WallpaperFrameSurface" {
+            if is_our_class(&class_of(w)) {
                 return true;
             }
             w = GetAncestor(w, GA_PARENT);
@@ -295,6 +302,14 @@ mod tests {
 
     fn win(hwnd: isize, is_progman: bool, icons: Option<isize>) -> ShellWindow {
         ShellWindow { hwnd, is_progman, icons }
+    }
+
+    #[test]
+    fn the_worker_s_windows_never_count_as_a_fullscreen_app() {
+        // SAFETY: static literals.
+        let ours = unsafe { [ARRANGE_CLASS.to_string().unwrap(), crate::tray::SURFACE_CLASS.to_string().unwrap()] };
+        assert!(ours.iter().all(|c| is_our_class(c)));
+        assert!(!["", "WallpaperFrameTray", "UnrealWindow", "Progman"].into_iter().any(is_our_class));
     }
 
     #[test]

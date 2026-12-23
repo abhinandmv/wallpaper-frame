@@ -8,6 +8,7 @@
 
 mod app;
 mod archive;
+mod arrange;
 mod desktop;
 mod gfx;
 mod gpu;
