@@ -140,3 +140,12 @@ fn every_kind_draws_on_a_real_device_only_inside_its_surface() {
         pen.record(&gpu, (260.0, 110.0), &look, &content).unwrap_or_else(|e| panic!("{content:?}: {e}"));
     }
 }
+
+#[test]
+fn silence_asks_for_no_redraw() {
+    let mut w = Widgets::default();
+    assert!(w.hear(&[0.001; 128]), "too quiet to see");
+    w.look_again = false;
+    assert!(w.hear(&[0.0; 128]) && !w.look_again);
+    assert!(!w.hear(&[0.5; 128]) && w.look_again);
+}
