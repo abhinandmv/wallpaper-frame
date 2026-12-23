@@ -4,6 +4,7 @@
 //! App → page: `{"seq": 7, "res": {"kind": "ok"}}` answers a request;
 //! `{"event": {"event": "scan_progress", "done": 3, "total": 9}}` is a push.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,12 @@ pub enum Request {
     /// `monitor: None` means every monitor.
     SetWallpaper {
         id: String,
+        #[serde(default)]
+        monitor: Option<String>,
+    },
+    /// The next item of this monitor's playlist, else the next Library wallpaper.
+    /// `monitor: None` means every monitor.
+    NextWallpaper {
         #[serde(default)]
         monitor: Option<String>,
     },
@@ -264,6 +271,9 @@ pub struct RemoteItem {
 pub struct State {
     pub items: Vec<WallpaperInfo>,
     pub monitors: Vec<MonitorInfo>,
+    /// Monitor id → id of the wallpaper on it right now, playlists included (a path when the
+    /// wallpaper isn't in the Library or the Workshop list).
+    pub shown: BTreeMap<String, String>,
     pub settings: Settings,
     /// The wallpaper folder the Library shows.
     pub library_folder: String,
@@ -276,7 +286,7 @@ pub struct State {
     pub pause_maximized: bool,
     pub scanning: bool,
     pub hotkeys: Vec<HotkeyInfo>,
-    /// Graphics adapters the user can pick on the Performance page.
+    /// Graphics adapters the user can pick in Settings.
     pub adapters: Vec<AdapterView>,
     /// Name of the adapter drawing right now.
     pub gpu_in_use: String,

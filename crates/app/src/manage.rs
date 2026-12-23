@@ -23,6 +23,8 @@ pub enum Effect {
     Save,
     Rescan,
     Wallpaper { path: String, key: String },
+    /// Next wallpaper on this monitor (`None`: all of them).
+    Next(Option<String>),
     /// Move to the Recycle Bin, then forget the id's favourite and property values.
     Recycle { path: PathBuf, id: String },
     /// Live update for the page showing `entry`: `{ key: { value } }`.
@@ -70,6 +72,7 @@ pub fn plan(
             let path = playable(find(&id)?)?;
             vec![Effect::Wallpaper { path, key: monitor.unwrap_or_else(|| ALL_SCREENS.into()) }]
         }
+        Request::NextWallpaper { monitor } => vec![Effect::Next(monitor)],
         Request::SetFavourite { id, on } => {
             s.favourites.retain(|f| *f != id);
             if on {
@@ -215,6 +218,16 @@ pub fn shown_fill(s: &Settings, monitors: &[String], shown: &[Option<String>]) -
             (!named).then(|| Some((id.clone(), path.clone()?)))?
         })
         .collect()
+}
+
+/// What each monitor shows right now, as the page names it: library ids, else the path.
+pub fn shown_ids(monitors: &[String], shown: &[Option<String>], items: &[Item]) -> BTreeMap<String, String> {
+    let id_of = |path: &str| {
+        let key = path_key(path);
+        let same = |i: &&Item| i.entry.as_ref().is_some_and(|e| path_key(&e.to_string_lossy()) == key);
+        items.iter().find(same).map_or_else(|| path.to_string(), |i| i.id.clone())
+    };
+    monitors.iter().zip(shown).filter_map(|(m, path)| Some((m.clone(), id_of(path.as_ref()?)))).collect()
 }
 
 /// The page's copy of the settings: library wallpapers named by id, monitors filled in.
@@ -467,6 +480,17 @@ mod tests {
     }
 
     #[test]
+    fn the_page_sees_what_every_monitor_shows() {
+        let (d, items, _) = library("shown");
+        let sea = by_title(&items, "sea");
+        let path = sea.entry.as_ref().unwrap().to_string_lossy().to_uppercase();
+        let monitors = ["A", "B", "C"].map(String::from);
+        let got = shown_ids(&monitors, &[Some(path), None, Some(r"D:\old.mp4".into())], &items);
+        assert_eq!(got, BTreeMap::from([("A".into(), sea.id.clone()), ("C".into(), r"D:\old.mp4".into())]));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn set_wallpaper_routes_to_a_monitor_or_everywhere() {
         let (d, items, managed) = library("route");
         let mut s = Settings::default();
@@ -617,6 +641,7 @@ mod tests {
         let add = Request::AddWallpapers { paths: vec![r"C:\a.mp4".into()] };
         assert_eq!(run(add, &mut s, &[], m).unwrap(), [Effect::AddWallpapers(vec![PathBuf::from(r"C:\a.mp4")])]);
         assert_eq!(run(Request::OpenSteamStore, &mut s, &[], m).unwrap(), [Effect::OpenSteamStore]);
+        assert_eq!(run(Request::NextWallpaper { monitor: Some("M".into()) }, &mut s, &[], m).unwrap(), [Effect::Next(Some("M".into()))]);
         assert_eq!(run(Request::CheckUpdates, &mut s, &[], m).unwrap(), [Effect::CheckUpdates]);
         assert_eq!(run(Request::InstallUpdate, &mut s, &[], m).unwrap(), [Effect::InstallUpdate]);
         assert!(run(Request::WorkshopSubscribe { id: "../x".into() }, &mut s, &[], m).is_err());

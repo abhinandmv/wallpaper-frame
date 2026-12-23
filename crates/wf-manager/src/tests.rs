@@ -55,6 +55,8 @@ fn every_request() -> Vec<Request> {
         Request::ScanLibrary,
         Request::SetWallpaper { id: "wf-1".into(), monitor: None },
         Request::SetWallpaper { id: "wf-1".into(), monitor: Some(r"\\.\DISPLAY2".into()) },
+        Request::NextWallpaper { monitor: None },
+        Request::NextWallpaper { monitor: Some(r"\\.\DISPLAY2".into()) },
         Request::SetFavourite { id: "wf-1".into(), on: true },
         Request::DeleteItem { id: "wf-1".into() },
         Request::SetProperty { id: "wf-1".into(), key: "rain".into(), value: json!(0.5) },
@@ -106,6 +108,7 @@ fn sample_state() -> State {
             ..WallpaperInfo::default()
         }],
         monitors: vec![MonitorInfo { id: r"\\.\DISPLAY1".into(), name: "Display 1".into(), width: 1920, height: 1080, primary: true, ..MonitorInfo::default() }],
+        shown: [(r"\\.\DISPLAY1".to_string(), "wf-1".to_string())].into(),
         favourites: vec!["wf-1".into()],
         hotkeys: vec![HotkeyInfo { action: "Pause".into(), keys: "Ctrl+Alt+P".into() }],
         ..State::default()
