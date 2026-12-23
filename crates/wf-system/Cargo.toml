@@ -1,6 +1,6 @@
 ﻿[package]
 name = "wf-system"
-description = "Windows integration: start with Windows, global hotkeys, single instance"
+description = "Windows integration: start with Windows, global hotkeys, single instance, live readings"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,10 +8,14 @@ license.workspace = true
 [dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Ole",
+    "Win32_System_Power",
     "Win32_System_Registry",
+    "Win32_System_SystemInformation",
     "Win32_System_TaskScheduler",
     "Win32_System_Threading",
     "Win32_System_Variant",

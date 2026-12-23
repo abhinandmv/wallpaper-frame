@@ -1,8 +1,9 @@
-﻿//! Windows integration: start with Windows, global hotkeys, single instance.
+﻿//! Windows integration: start with Windows, global hotkeys, single instance, live readings.
 
 pub mod hotkeys;
 pub mod single_instance;
 pub mod startup;
+pub mod stats;
 
 /// Unique-enough suffix for throwaway names in tests.
 #[cfg(test)]
