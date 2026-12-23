@@ -117,6 +117,16 @@ and settings**; even then the wallpapers go to the Recycle Bin, not straight awa
   pages.
 - **Volume** and mute in Settings.
 
+### Arranging desktop widgets
+
+- **Desktop > Arrange on real desktop** opens the monitor itself, full-screen, with your wallpaper
+  running a little dimmed behind the widgets. Drag them anywhere and pull a corner to resize.
+  They snap to edges, margins, the centre and each other; hold **Alt** to turn that off.
+- Keyboard: **Tab** goes through the widgets and buttons, arrow keys move by 1 (with **Shift** by
+  10), **Delete** removes. **Done** or **Enter** saves, **Cancel** or **Esc** leaves everything as
+  it was. **Show Display N** goes on to the next monitor and keeps your changes.
+- Outside this mode clicks go straight through widgets to the desktop.
+
 ### Multi-monitor and fit
 
 - Fit modes: Fill (crop), Fit (bars), Stretch, Center.
@@ -282,6 +292,11 @@ wallpaper and the icons. Each has its own small surface, redrawn only when what 
 They stop while nobody can see them (locked, display off, a fullscreen app on that monitor); with
 no widgets there is no window and no sampling.
 
+While they are arranged on the real desktop, the same surfaces hang on a temporary full-screen
+window instead. Under it a second window shows a live DWM thumbnail of Explorer's desktop window,
+so any kind of wallpaper goes on running in it. The snapping is `wf-widgets`' own, as in the
+manager's preview. The worker reports the changed widgets and the UI process saves them.
+
 Messages are a little-endian `u32` length plus a JSON body. State-bearing commands are
 remembered and replayed to every new worker, so a restart is invisible.
 
@@ -423,6 +438,9 @@ The project site (`docs/index.html`) is served by GitHub Pages from the `docs` f
   shaders don't translate.
 - Desktop widgets keep clear of the taskbar only at the bottom of the screen, and a changed PC
   time or regional format shows on them within a minute.
+- Arranging widgets on the real desktop ends without saving when a monitor, its scaling or its
+  taskbar changes, the PC is locked, or Explorer or the wallpaper process restarts. Screen readers
+  can't read what it draws; the widget settings on the Desktop page do the same job.
 - Windows only, x64 only.
 
 ## Contributing
