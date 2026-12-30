@@ -479,6 +479,9 @@ The project site (`docs/index.html`) is served by GitHub Pages from the `docs` f
 - A few scene features are approximated: some particle modules aren't simulated (the scene loads
   with a warning), shaders using `MORPHING_MODIFIERS` aren't supported, and about 0.2% of stock
   shaders don't translate.
+- Scenes are drawn by the app's own renderer, checked against Workshop previews, so some look a
+  little different from Wallpaper Engine. Particle layers set to perspective rendering in a 2D
+  scene are drawn flat, and HDR bloom isn't drawn.
 - Desktop widgets keep clear of the taskbar only at the bottom of the screen, and a changed PC
   time or regional format shows on them within a minute.
 - Arranging widgets on the real desktop ends without saving when a monitor, its scaling or its
