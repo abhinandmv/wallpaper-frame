@@ -30,13 +30,25 @@ pub fn stock_assets_copy() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.join("we-assets"))
 }
 
-/// The first stock assets folder that exists across the Steam libraries.
+/// True when `dir` really holds the stock assets. Uninstalling Wallpaper Engine can leave its
+/// `assets` folder behind with next to nothing in it; taking that for the real thing would hide
+/// our own copy (and replace it, when Workshop items are next copied).
+fn is_stock_assets(dir: &Path) -> bool {
+    dir.join("shaders").is_dir() && dir.join("materials").is_dir()
+}
+
+/// The first of `dirs` that holds the stock assets.
+fn first_stock_assets(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    dirs.into_iter().find(|d| is_stock_assets(d))
+}
+
+/// Wallpaper Engine's stock assets folder, from the first Steam library that has a whole one.
 pub fn installed_stock_assets() -> Option<PathBuf> {
     let root = wf_library::steam_root()?;
     let vdf = std::fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")).unwrap_or_default();
     let mut libs = wf_library::parse_library_folders(&vdf);
     libs.insert(0, root);
-    libs.into_iter().map(|l| wf_library::assets_dir(&l)).find(|d| d.is_dir())
+    first_stock_assets(libs.into_iter().map(|l| wf_library::assets_dir(&l)))
 }
 
 impl Assets {
@@ -135,5 +147,20 @@ mod tests {
         assert_eq!(a.read_in(&["effects/y".into()], "a.json").unwrap().1, b"pkg");
         assert!(a.read("../a.json").is_none());
         assert!(a.read("C:/windows/win.ini").is_none());
+    }
+
+    #[test]
+    fn a_leftover_assets_folder_is_not_taken_for_the_stock_assets() {
+        let root = std::env::temp_dir().join(format!("wf-render-stock-{}", std::process::id()));
+        let (stub, whole) = (root.join("stub"), root.join("whole"));
+        // what uninstalling Wallpaper Engine left behind on one PC: only a `scenes` folder
+        std::fs::create_dir_all(stub.join("scenes")).unwrap();
+        for part in ["shaders", "materials"] {
+            std::fs::create_dir_all(whole.join(part)).unwrap();
+        }
+        assert!(!is_stock_assets(&stub) && is_stock_assets(&whole) && !is_stock_assets(&root.join("missing")));
+        assert_eq!(first_stock_assets([stub.clone(), whole.clone()]), Some(whole));
+        assert_eq!(first_stock_assets([stub]), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
