@@ -365,6 +365,16 @@ fn fill_run(sim: &wf_particles::Simulation, run: &mut ParticleRun, world: &Mat4,
     }
 }
 
+/// How much an object's transform enlarges its particles' sprites: the smallest of its three
+/// axis scales, the part of the scale that is uniform. Stretching a particle layer along one or
+/// two axes only spreads its emitter out (across the screen, or in depth for parallax); scaling
+/// it as a whole resizes the sprites too. Sizing them by the x scale drew the stock presets that
+/// scenes stretch over the screen many times too large: a 13x wide sparkle layer got 13x sparkles.
+fn sprite_scale(world: &Mat4) -> f32 {
+    let len = |a: [f32; 4]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    len(world.0[0]).min(len(world.0[1])).min(len(world.0[2]))
+}
+
 fn fill_runs(sim: &wf_particles::Simulation, runs: &mut [ParticleRun], at: &mut usize, world: &Mat4, scale: f32, eye: Option<[f32; 3]>) {
     if let Some(run) = runs.get_mut(*at) {
         fill_run(sim, run, world, scale, eye);
@@ -2081,7 +2091,7 @@ impl SceneRenderer {
         for d in &mut drawables {
             let Content::Particles(p) = &mut d.content else { continue };
             let world = self.world(d.node);
-            let scale = (world.0[0][0].powi(2) + world.0[0][1].powi(2) + world.0[0][2].powi(2)).sqrt();
+            let scale = sprite_scale(&world);
             if let Some(ext) = self.particles.as_mut() {
                 let n = &self.nodes[d.node];
                 let Some(run) = p.runs.first_mut() else { continue };
@@ -2605,7 +2615,8 @@ fn mdl_vertices(m: &wf_pkg::mdl::Mesh) -> Vec<Vertex> {
 
 #[cfg(test)]
 mod tests {
-    use super::{alignment_offset, text_anchor_offset};
+    use super::{alignment_offset, sprite_scale, text_anchor_offset};
+    use crate::math::Mat4;
 
     #[test]
     fn text_aligned_edge_sits_on_the_origin_inside_the_padding() {
@@ -2623,5 +2634,20 @@ mod tests {
         assert_eq!(alignment_offset(Some("topRight")), [-0.5, -0.5]);
         assert_eq!(alignment_offset(Some("left")), [0.5, 0.0]);
         assert_eq!(alignment_offset(Some("top")), [0.0, -0.5]);
+    }
+
+    #[test]
+    fn sprites_grow_with_the_uniform_part_of_an_objects_scale() {
+        let at = |s: [f32; 3], angles: [f32; 3]| sprite_scale(&Mat4::srt(s, angles, [800.0, 400.0, 0.0]));
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        // a layer stretched over the screen keeps its sprites; a uniform scale resizes them
+        assert!(near(at([13.45, 9.49, 1.0], [0.0; 3]), 1.0));
+        assert!(near(at([4.386; 3], [0.0; 3]), 4.386));
+        assert!(near(at([0.139, 0.051, 0.092], [0.0; 3]), 0.051));
+        // a layer stretched in depth for parallax keeps the size its width and height give
+        assert!(near(at([4.0, 4.0, 20.0], [0.0; 3]), 4.0));
+        // mirrored or turned, the size is the same
+        assert!(near(at([4.9, 4.47, -0.68], [0.0; 3]), 0.68));
+        assert!(near(at([2.0, 3.0, 1.5], [0.0, 0.0, 40.0]), 1.5));
     }
 }
