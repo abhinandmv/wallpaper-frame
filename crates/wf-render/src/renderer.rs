@@ -365,6 +365,15 @@ fn fill_run(sim: &wf_particles::Simulation, run: &mut ParticleRun, world: &Mat4,
     }
 }
 
+/// A particle layer's tuning as the scene shows it. Its brightness is Wallpaper Engine's "HDR
+/// brightness", which only shows in a scene with HDR on; elsewhere it must not whiten the particles.
+fn particle_tuning(mut tuning: wf_scene::ParticleTuning, hdr: bool) -> wf_scene::ParticleTuning {
+    if !hdr {
+        tuning.brightness = 1.0;
+    }
+    tuning
+}
+
 /// How much an object's transform enlarges its particles' sprites: the smallest of its three
 /// axis scales, the part of the scale that is uniform. Stretching a particle layer along one or
 /// two axes only spreads its emitter out (across the screen, or in depth for parallax); scaling
@@ -1200,7 +1209,8 @@ impl SceneRenderer {
         let seed = (self.nodes[i].id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5EED;
         let assets = &self.assets;
         let mut load = |path: &str| assets.read_text(&[], path).and_then(|(_, t)| wf_scene::ParticleSystem::parse(&t).ok());
-        let mut sim = wf_particles::Simulation::new(&system, &node.tuning(&self.user), seed, quality, &mut load);
+        let tuning = particle_tuning(node.tuning(&self.user), self.scene.general.hdr);
+        let mut sim = wf_particles::Simulation::new(&system, &tuning, seed, quality, &mut load);
         for u in sim.unknown_modules().iter().take(4) {
             self.report.warnings.push(format!("{preset}: unsupported particle module {u}"));
         }
@@ -2615,7 +2625,7 @@ fn mdl_vertices(m: &wf_pkg::mdl::Mesh) -> Vec<Vertex> {
 
 #[cfg(test)]
 mod tests {
-    use super::{alignment_offset, sprite_scale, text_anchor_offset};
+    use super::{alignment_offset, particle_tuning, sprite_scale, text_anchor_offset};
     use crate::math::Mat4;
 
     #[test]
@@ -2634,6 +2644,13 @@ mod tests {
         assert_eq!(alignment_offset(Some("topRight")), [-0.5, -0.5]);
         assert_eq!(alignment_offset(Some("left")), [0.5, 0.0]);
         assert_eq!(alignment_offset(Some("top")), [0.0, -0.5]);
+    }
+
+    #[test]
+    fn hdr_brightness_only_counts_in_an_hdr_scene() {
+        let bright = wf_scene::ParticleTuning { brightness: 6.0, size: 2.0, ..wf_particles::neutral_tuning() };
+        assert_eq!(particle_tuning(bright.clone(), false), wf_scene::ParticleTuning { brightness: 1.0, ..bright.clone() });
+        assert_eq!(particle_tuning(bright.clone(), true), bright);
     }
 
     #[test]
