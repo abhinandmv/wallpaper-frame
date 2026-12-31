@@ -12,8 +12,8 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Shell::{
-    QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
-    SHQueryUserNotificationState,
+    QUERY_USER_NOTIFICATION_STATE, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE,
+    QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowRect,
@@ -34,14 +34,18 @@ pub fn probe() -> Snapshot {
     Snapshot {
         displays: displays(),
         active: active_window(),
-        shell_says_fullscreen: matches!(
-            quns,
-            Some(QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE | QUNS_BUSY)
-        ),
+        shell_says_fullscreen: says_fullscreen(quns),
         on_battery: have_power && power.ACLineStatus == 0,
         battery_saver: have_power && power.SystemStatusFlag == 1,
         session_away: quns == Some(QUNS_NOT_PRESENT),
     }
+}
+
+/// Whether the shell's notification state means a fullscreen app owns the screen. `QUNS_BUSY`
+/// doesn't: Windows reports it with nothing fullscreen too (every window minimised), and a
+/// borderless fullscreen window is known by its size instead.
+fn says_fullscreen(state: Option<QUERY_USER_NOTIFICATION_STATE>) -> bool {
+    matches!(state, Some(QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE))
 }
 
 fn to_rect(r: RECT) -> Rect {
@@ -113,4 +117,21 @@ fn exe_path(pid: u32) -> Option<String> {
     // SAFETY: `h` was opened above and is closed exactly once.
     let _ = unsafe { CloseHandle(h) };
     ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::Shell::QUNS_BUSY;
+
+    #[test]
+    fn busy_alone_is_not_a_fullscreen_app() {
+        // Windows also reports "busy" with every window minimised, and keeps saying so for a
+        // while after: the wallpaper froze on an empty desktop.
+        assert!(!says_fullscreen(Some(QUNS_BUSY)));
+        assert!(says_fullscreen(Some(QUNS_RUNNING_D3D_FULL_SCREEN)));
+        assert!(says_fullscreen(Some(QUNS_PRESENTATION_MODE)));
+        assert!(!says_fullscreen(Some(QUNS_NOT_PRESENT)));
+        assert!(!says_fullscreen(None));
+    }
 }

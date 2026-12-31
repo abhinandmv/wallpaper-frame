@@ -60,7 +60,7 @@ pub struct ActiveWindow {
 pub struct Snapshot {
     pub displays: Vec<Display>,
     pub active: Option<ActiveWindow>,
-    /// Shell reports exclusive D3D fullscreen, presentation mode or busy.
+    /// Shell reports exclusive D3D fullscreen or presentation mode.
     pub shell_says_fullscreen: bool,
     pub on_battery: bool,
     pub battery_saver: bool,
